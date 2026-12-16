@@ -104,6 +104,17 @@ impl Db {
         .await
     }
 
+    /// Hapus run yang gagal sebelum dikirim agar bisa dijadwalkan ulang.
+    pub async fn delete_war_run(&self, run_id: i64) -> Result<bool, sqlx::Error> {
+        let result = sqlx::query(
+            "DELETE FROM war_runs WHERE id = ? AND status = 'failed' AND sent_at_ms IS NULL",
+        )
+        .bind(run_id)
+        .execute(self.pool())
+        .await?;
+        Ok(result.rows_affected() == 1)
+    }
+
     /// Pindahkan status dengan validasi domain dan guard status lama.
     pub async fn transition_war_run(
         &self,
@@ -281,6 +292,28 @@ mod tests {
         assert_eq!(stored.est_arrival_ms, Some(1_080));
         assert_eq!(stored.server_ts, Some(2_000));
         assert_eq!(stored.result_code, Some(3));
+    }
+
+    #[tokio::test]
+    async fn deletes_only_unsent_failed_runs() {
+        let db = test_db().await;
+        let user = test_user(&db, 42).await;
+        let account = db.add_account(user, "utama").await.unwrap();
+        let run = db
+            .upsert_war_run(account, "2026-12-16", 0, 1)
+            .await
+            .unwrap();
+
+        db.transition_war_run(run, WarStatus::Scheduled, WarStatus::Reserved)
+            .await
+            .unwrap();
+        assert!(!db.delete_war_run(run).await.unwrap());
+
+        db.record_war_result(run, WarStatus::Reserved, WarStatus::Failed, None, None)
+            .await
+            .unwrap();
+        assert!(db.delete_war_run(run).await.unwrap());
+        assert!(db.war_run(account, "2026-12-16").await.unwrap().is_none());
     }
 
     #[tokio::test]

@@ -20,6 +20,42 @@ use crate::state::AppState;
 use crate::store::accounts::Account;
 use crate::war::{calibrate, clock};
 
+/// Cek status akun sekarang tanpa apply dan tanpa memakai credit.
+pub async fn check(state: &AppState, account: &Account) -> Result<String> {
+    let account_key = account.id.to_string();
+    let session = state
+        .sessions
+        .load(&account_key)?
+        .ok_or_else(|| anyhow!("sesi akun hilang; login ulang lewat APK"))?;
+    let service = state
+        .sessions
+        .load_service_token(&account_key)?
+        .ok_or_else(|| anyhow!("service token hilang; login ulang lewat APK"))?;
+    let token = service
+        .cookies
+        .get("new_bbs_serviceToken")
+        .ok_or_else(|| anyhow!("service token tidak valid; login ulang lewat APK"))?;
+
+    let http = crate::http::build_client(Some(&account.proxy_url))?;
+    let client = MiCommunityClient::new(http, headers(&session, token)?);
+    let status = client.state().await?;
+
+    let latency = calibrate::measure_one_way(3)
+        .await
+        .map(|ms| format!(" | estimasi satu arah {ms} ms"))
+        .unwrap_or_default();
+    let proxy = if account.proxy_url.is_empty() {
+        ""
+    } else {
+        " | proxy aktif"
+    };
+
+    Ok(format!(
+        "Akun '{}': [{}] {}{latency}{proxy}",
+        account.label, status.code, status.message
+    ))
+}
+
 #[derive(Debug, Clone)]
 pub struct WarOutcome {
     pub label: String,
@@ -116,7 +152,7 @@ pub async fn execute(
                     .db
                     .record_war_result(run_id, WarStatus::Reserved, WarStatus::Failed, None, None)
                     .await;
-                let _ = refund(state, user_id, account.id, war_date, credits).await;
+                let _ = refund(state, user_id, run_id, war_date, credits).await;
             }
         }
     }
@@ -189,7 +225,7 @@ async fn execute_inner(
                 Some(status.code),
             )
             .await?;
-        refund(state, user_id, account.id, war_date, credits).await?;
+        refund(state, user_id, run_id, war_date, credits).await?;
         return Ok(WarOutcome::new(
             account,
             WarStatus::Failed,
@@ -316,7 +352,7 @@ async fn execute_inner(
                     Some(parsed.code),
                 )
                 .await?;
-            refund(state, user_id, account.id, war_date, credits).await?;
+            refund(state, user_id, run_id, war_date, credits).await?;
 
             if matches!(apply_result, ApplyResult::QuotaReached) {
                 offset_ms = next_offset(
@@ -392,7 +428,7 @@ async fn handle_unknown(
                 refund(
                     state,
                     context.user_id,
-                    context.account.id,
+                    context.run_id,
                     context.war_date,
                     context.credits,
                 )
@@ -418,11 +454,11 @@ async fn handle_unknown(
 pub(super) async fn refund(
     state: &AppState,
     user_id: i64,
-    account_id: i64,
+    run_id: i64,
     war_date: &str,
     credits: i64,
 ) -> Result<()> {
-    let reference = format!("war:{account_id}:{war_date}");
+    let reference = format!("war:{run_id}:{war_date}");
     state
         .db
         .grant(
@@ -430,7 +466,7 @@ pub(super) async fn refund(
             credits,
             "war_refund",
             &reference,
-            &format!("{reference}:refund"),
+            &format!("war:{run_id}:refund"),
         )
         .await?;
     Ok(())
@@ -492,7 +528,7 @@ mod tests {
             .await
             .unwrap();
         db.grant(user, 1, "topup", "", "topup:1").await.unwrap();
-        let hold_key = format!("war:{account_id}:2026-12-16:hold");
+        let hold_key = format!("war:{run}:hold");
         db.reserve(user, 1, &hold_key).await.unwrap();
         db.transition_war_run(run, WarStatus::Scheduled, WarStatus::Reserved)
             .await

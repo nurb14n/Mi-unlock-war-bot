@@ -24,11 +24,20 @@ pub const KEY_CONTEXT: &str = "miwar-pair:v1:";
 /// TTL default kode pairing.
 pub const DEFAULT_TTL: Duration = Duration::from_secs(10 * 60);
 
+/// Hasil lookup pairing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PairingMatch {
+    pub key: [u8; 32],
+    /// Akun yang dipilih saat `/pair <label>`, bila ada.
+    pub account_id: Option<i64>,
+}
+
 #[derive(Debug, Clone)]
 struct Pairing {
     tg_user_id: i64,
     key: [u8; 32],
     expires_at_ms: i64,
+    account_id: Option<i64>,
 }
 
 /// Penyimpanan pairing in-memory (hilang saat bot restart).
@@ -54,7 +63,7 @@ impl PairingStore {
     }
 
     /// Buat pairing baru; kembalikan `(pair_id, kode lengkap)`.
-    pub fn create(&self, tg_user_id: i64) -> (String, String) {
+    pub fn create(&self, tg_user_id: i64, account_id: Option<i64>) -> (String, String) {
         let pair_id = random_string(PAIR_ID_LEN);
         let secret = random_string(SECRET_LEN);
         let code = format!("{pair_id}-{secret}");
@@ -62,21 +71,25 @@ impl PairingStore {
             tg_user_id,
             key: derive_key(&code),
             expires_at_ms: now_ms().saturating_add(self.ttl_ms),
+            account_id,
         };
         self.lock().insert(pair_id.clone(), pairing);
         (pair_id, code)
     }
 
-    /// Cari key yang masih berlaku dan milik user tersebut (tidak menghapus).
+    /// Cari pairing yang masih berlaku dan milik user tersebut (tidak menghapus).
     #[must_use]
-    pub fn lookup(&self, pair_id: &str, tg_user_id: i64) -> Option<[u8; 32]> {
+    pub fn lookup(&self, pair_id: &str, tg_user_id: i64) -> Option<PairingMatch> {
         let now = now_ms();
         let mut guard = self.lock();
         guard.retain(|_, pairing| pairing.expires_at_ms > now);
         guard
             .get(pair_id)
             .filter(|pairing| pairing.tg_user_id == tg_user_id)
-            .map(|pairing| pairing.key)
+            .map(|pairing| PairingMatch {
+                key: pairing.key,
+                account_id: pairing.account_id,
+            })
     }
 
     /// Hapus pairing setelah berhasil dipakai.
@@ -98,6 +111,7 @@ impl PairingStore {
                 tg_user_id,
                 key,
                 expires_at_ms,
+                account_id: None,
             },
         );
     }
@@ -144,17 +158,30 @@ mod tests {
     #[test]
     fn created_code_has_expected_shape() {
         let store = PairingStore::default();
-        let (pair_id, code) = store.create(42);
+        let (pair_id, code) = store.create(42, None);
         assert_eq!(pair_id.len(), PAIR_ID_LEN);
         assert!(code.starts_with(&pair_id));
         assert_eq!(code.len(), PAIR_ID_LEN + 1 + SECRET_LEN);
-        assert_eq!(store.lookup(&pair_id, 42), Some(derive_key(&code)));
+        assert_eq!(
+            store.lookup(&pair_id, 42),
+            Some(PairingMatch {
+                key: derive_key(&code),
+                account_id: None
+            })
+        );
+    }
+
+    #[test]
+    fn pairing_can_be_bound_to_account() {
+        let store = PairingStore::default();
+        let (pair_id, _) = store.create(42, Some(7));
+        assert_eq!(store.lookup(&pair_id, 42).unwrap().account_id, Some(7));
     }
 
     #[test]
     fn pairing_is_bound_to_user() {
         let store = PairingStore::default();
-        let (pair_id, _) = store.create(42);
+        let (pair_id, _) = store.create(42, None);
         assert_eq!(store.lookup(&pair_id, 7), None);
         assert!(store.lookup(&pair_id, 42).is_some());
     }
@@ -170,7 +197,7 @@ mod tests {
     #[test]
     fn remove_consumes_pairing() {
         let store = PairingStore::default();
-        let (pair_id, _) = store.create(42);
+        let (pair_id, _) = store.create(42, None);
         store.remove(&pair_id);
         assert_eq!(store.lookup(&pair_id, 42), None);
     }

@@ -78,6 +78,17 @@ impl Db {
         .await
     }
 
+    /// Akun milik user yang belum tertaut ke Xiaomi user ID.
+    pub async fn unlinked_accounts(&self, tg_user_id: i64) -> Result<Vec<Account>, sqlx::Error> {
+        sqlx::query_as::<_, Account>(
+            "SELECT id, label, xiaomi_user_id, device_id, send_offset_ms, enabled, proxy_url
+             FROM mi_accounts WHERE tg_user_id = ? AND xiaomi_user_id IS NULL ORDER BY id",
+        )
+        .bind(tg_user_id)
+        .fetch_all(self.pool())
+        .await
+    }
+
     pub async fn remove_account(&self, tg_user_id: i64, label: &str) -> Result<bool, sqlx::Error> {
         let result = sqlx::query("DELETE FROM mi_accounts WHERE tg_user_id = ? AND label = ?")
             .bind(tg_user_id)

@@ -74,14 +74,7 @@ async fn settle_failed(state: &AppState, run: &OpenWarRun) -> Result<()> {
         .db
         .record_war_result(run.id, from, WarStatus::Failed, None, None)
         .await?;
-    runner::refund(
-        state,
-        run.tg_user_id,
-        run.account_id,
-        &run.war_date,
-        run.credits,
-    )
-    .await
+    runner::refund(state, run.tg_user_id, run.id, &run.war_date, run.credits).await
 }
 
 async fn settle_success(state: &AppState, run: &OpenWarRun) -> Result<()> {
@@ -131,7 +124,9 @@ mod tests {
             .await
             .unwrap();
         db.grant(user, 1, "topup", "", "topup:1").await.unwrap();
-        db.reserve(user, 1, "war:1:2026-12-16:hold").await.unwrap();
+        db.reserve(user, 1, &format!("war:{run}:hold"))
+            .await
+            .unwrap();
         db.transition_war_run(run, WarStatus::Scheduled, WarStatus::Reserved)
             .await
             .unwrap();

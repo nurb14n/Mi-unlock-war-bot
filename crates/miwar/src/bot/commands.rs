@@ -15,6 +15,8 @@ pub enum Command {
     Accounts,
     /// Jadwalkan war untuk akun: /war <label>
     War(String),
+    /// Cek status akun sekarang tanpa apply: /warcheck <label>
+    WarCheck(String),
     /// Tambah akun: /add <label>
     Add(String),
     /// Hapus akun: /remove <label>
@@ -36,8 +38,8 @@ pub enum Command {
     },
     /// Nonaktifkan paket (admin): /packagedisable <id>
     PackageDisable(i64),
-    /// Buat kode pairing untuk mengirim sesi dari APK.
-    Pair,
+    /// Buat kode pairing untuk mengirim sesi dari APK: /pair <label>
+    Pair(String),
     /// Set proxy akun (admin): /proxy <id_akun> <url>
     #[command(parse_with = "split")]
     Proxy { id: i64, url: String },

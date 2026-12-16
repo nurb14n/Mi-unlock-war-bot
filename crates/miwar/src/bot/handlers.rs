@@ -145,6 +145,22 @@ pub async fn handle_command(
                     .await?;
             }
         }
+        Command::WarCheck(label) => {
+            if let Some(account) = state.db.account_by_label(user_id, label.trim()).await? {
+                match crate::war::runner::check(&state, &account).await {
+                    Ok(text) => {
+                        bot.send_message(msg.chat.id, text).await?;
+                    }
+                    Err(error) => {
+                        bot.send_message(msg.chat.id, format!("Cek gagal: {error:#}"))
+                            .await?;
+                    }
+                }
+            } else {
+                bot.send_message(msg.chat.id, "Akun tidak ditemukan.")
+                    .await?;
+            }
+        }
         Command::Add(label) => {
             let label = label.trim();
             if label.is_empty() || label.chars().count() > 32 {
@@ -279,12 +295,29 @@ pub async fn handle_command(
                     .await?;
             }
         }
-        Command::Pair => {
-            let (_, code) = state.pairings.create(tg_id);
+        Command::Pair(label) => {
+            let account = if label.trim().is_empty() {
+                None
+            } else {
+                match state.db.account_by_label(user_id, label.trim()).await? {
+                    Some(account) => Some(account),
+                    None => {
+                        bot.send_message(msg.chat.id, "Akun tidak ditemukan.")
+                            .await?;
+                        return Ok(());
+                    }
+                }
+            };
+            let target = account
+                .as_ref()
+                .map(|account| format!(" untuk akun '{}'", account.label))
+                .unwrap_or_default();
+            let account_id = account.map(|account| account.id);
+            let (_, code) = state.pairings.create(tg_id, account_id);
             bot.send_message(
                 msg.chat.id,
                 format!(
-                    "Kode pairing (berlaku 10 menit):\n{code}\n\n\
+                    "Kode pairing{target} (berlaku 10 menit):\n{code}\n\n\
                      Masukkan kode ini di APK MiWar Login, login akun Mi, lalu kirim sesinya ke bot ini."
                 ),
             )
@@ -518,7 +551,7 @@ async fn handle_session_upload(
         return Ok(());
     }
 
-    let Some(key) = state.pairings.lookup(pair_id, tg_id) else {
+    let Some(pairing) = state.pairings.lookup(pair_id, tg_id) else {
         bot.send_message(
             msg.chat.id,
             "Kode pairing tidak valid atau kedaluwarsa. Jalankan /pair lagi.",
@@ -532,7 +565,7 @@ async fn handle_session_upload(
             .await?;
         return Ok(());
     };
-    let Ok(bundle) = SessionCipher::new(&key).decrypt::<LoginBundle>(&bytes) else {
+    let Ok(bundle) = SessionCipher::new(&pairing.key).decrypt::<LoginBundle>(&bytes) else {
         bot.send_message(
             msg.chat.id,
             "Gagal mendekripsi sesi. Pastikan kode pairing yang dimasukkan benar.",
@@ -543,22 +576,69 @@ async fn handle_session_upload(
     let session = bundle.session.clone();
 
     let user_id = upsert_user(state, msg, tg_id).await?;
-    let Some(account) = state
+
+    let account = if let Some(account_id) = pairing.account_id {
+        state.db.account_by_id(account_id).await?
+    } else if let Some(account) = state
         .db
         .account_by_xiaomi_user_id(user_id, &session.user_id)
         .await?
-    else {
+    {
+        Some(account)
+    } else {
+        let unlinked = state.db.unlinked_accounts(user_id).await?;
+        if unlinked.len() == 1 {
+            unlinked.into_iter().next()
+        } else {
+            None
+        }
+    };
+
+    let Some(account) = account else {
         bot.send_message(
             msg.chat.id,
             format!(
-                "Belum ada akun dengan Xiaomi user ID {}. Tambahkan dulu dengan /add <label>, \
-                 lalu kirim ulang sesi (kode pairing masih berlaku).",
+                "Tidak bisa menentukan akun untuk Xiaomi user ID {}. Gunakan /pair <label> \
+                 atau pastikan hanya ada satu akun yang belum tertaut.",
                 session.user_id
             ),
         )
         .await?;
         return Ok(());
     };
+
+    if let Some(existing) = &account.xiaomi_user_id {
+        if existing != &session.user_id {
+            bot.send_message(
+                msg.chat.id,
+                format!(
+                    "Akun '{}' sudah tertaut ke Xiaomi user ID {existing}, bukan {}.",
+                    account.label, session.user_id
+                ),
+            )
+            .await?;
+            return Ok(());
+        }
+    }
+
+    if let Err(error) = state
+        .db
+        .set_account_identity(account.id, &session.user_id, &session.device_id)
+        .await
+    {
+        if crate::store::is_unique_violation(&error) {
+            bot.send_message(
+                msg.chat.id,
+                format!(
+                    "Xiaomi user ID {} sudah tertaut ke akun lain.",
+                    session.user_id
+                ),
+            )
+            .await?;
+            return Ok(());
+        }
+        return Err(error.into());
+    }
 
     state.sessions.save(&account.id.to_string(), &session)?;
     let mut service_note = " Service token tidak ada; login ulang lewat APK saat diperlukan.";
@@ -568,10 +648,6 @@ async fn handle_session_upload(
             .save_service_token(&account.id.to_string(), &token)?;
         service_note = " Service token disimpan.";
     }
-    state
-        .db
-        .set_account_identity(account.id, &session.user_id, &session.device_id)
-        .await?;
     state.pairings.remove(pair_id);
 
     bot.send_message(
