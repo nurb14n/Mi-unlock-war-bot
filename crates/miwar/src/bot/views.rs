@@ -3,7 +3,7 @@
 //! Gaya mengikuti bot Mockara: `parse_mode=HTML`, escape `& < >`, dan tombol
 //! callback pendek.
 
-use teloxide::types::{InlineKeyboardButton, InlineKeyboardMarkup};
+use teloxide::types::{CopyTextButton, InlineKeyboardButton, InlineKeyboardMarkup};
 
 use crate::store::accounts::Account;
 use crate::store::payments::CreditPackage;
@@ -123,15 +123,26 @@ pub fn add_help() -> View {
     )
 }
 
-pub fn pairing(label: &str, code: &str) -> View {
+pub fn pairing(label: Option<&str>, code: &str) -> View {
+    let title = match label {
+        Some(label) => format!("Pairing untuk '{}'", escape_html(label)),
+        None => "Pairing akun".to_string(),
+    };
     View::new(
         format!(
-            "<b>Pairing untuk '{}'</b>\n\nKode (berlaku 10 menit):\n<code>{}</code>\n\n\
+            "<b>{title}</b>\n\nKode (berlaku 10 menit):\n<code>{}</code>\n\n\
              Buka APK MiWar Login, masukkan kode, login akun Mi, lalu kirim sesinya ke bot.",
-            escape_html(label),
             escape_html(code)
         ),
-        vec![vec![button("⬅️ Akun", "menu:accounts")]],
+        vec![
+            vec![InlineKeyboardButton::copy_text_button(
+                "📋 Salin kode",
+                CopyTextButton {
+                    text: code.to_string(),
+                },
+            )],
+            vec![button("⬅️ Akun", "menu:accounts")],
+        ],
     )
 }
 

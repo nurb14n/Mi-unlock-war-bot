@@ -336,20 +336,10 @@ pub async fn handle_command(
                     }
                 }
             };
-            let target = account
-                .as_ref()
-                .map(|account| format!(" untuk akun '{}'", account.label))
-                .unwrap_or_default();
+            let label = account.as_ref().map(|account| account.label.clone());
             let account_id = account.map(|account| account.id);
             let (_, code) = state.pairings.create(tg_id, account_id);
-            bot.send_message(
-                msg.chat.id,
-                format!(
-                    "Kode pairing{target} (berlaku 10 menit):\n{code}\n\n\
-                     Masukkan kode ini di APK MiWar Login, login akun Mi, lalu kirim sesinya ke bot ini."
-                ),
-            )
-            .await?;
+            send_view(&bot, msg.chat.id, views::pairing(label.as_deref(), &code)).await?;
         }
         Command::Proxy { id, url } => {
             if !is_admin(&state, tg_id) {
@@ -717,7 +707,8 @@ pub async fn handle_callback(
                 if let Ok(id) = raw.parse::<i64>() {
                     if let Some(account) = state.db.account_by_id_for_user(id, user_id).await? {
                         let (_, code) = state.pairings.create(tg_id, Some(account.id));
-                        edit_view(&bot, &query, views::pairing(&account.label, &code)).await?;
+                        edit_view(&bot, &query, views::pairing(Some(&account.label), &code))
+                            .await?;
                     }
                 }
             } else if let Some(raw) = data.strip_prefix("rm:") {
