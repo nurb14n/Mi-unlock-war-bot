@@ -1,14 +1,17 @@
-//! Endpoint webhook notifikasi Midtrans.
+//! Endpoint webhook Midtrans dan API sesi untuk APK klien.
 
 use std::sync::Arc;
 
 use anyhow::Result;
+use axum::Json;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::State;
-use axum::http::StatusCode;
+use axum::http::header::AUTHORIZATION;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use teloxide::prelude::*;
 use teloxide::types::ChatId;
@@ -18,6 +21,7 @@ use crate::payments::midtrans::{
 };
 use crate::state::AppState;
 use crate::store::payments::PaymentApply;
+use miwar_core::time::format_gmt8;
 
 #[derive(Clone)]
 struct WebhookState {
@@ -30,10 +34,15 @@ pub async fn serve(bind: &str, app: Arc<AppState>, bot: Bot) -> Result<()> {
     let router = Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route("/v1/paymentNotification", post(notification))
+        .route("/v1/auth/register", post(register))
+        .route("/v1/auth/login", post(login))
+        .route("/v1/session", post(session_upload))
+        .route("/v1/me", get(me))
+        .route("/v1/war", post(start_war))
         .with_state(WebhookState { app, bot });
 
     let listener = tokio::net::TcpListener::bind(bind).await?;
-    tracing::info!("webhook Midtrans mendengarkan di {bind}");
+    tracing::info!("API/webhook mendengarkan di {bind}");
     axum::serve(listener, router).await?;
     Ok(())
 }
@@ -54,6 +63,403 @@ async fn notification(State(state): State<WebhookState>, body: Bytes) -> impl In
     }
     // Signature valid: Midtrans tidak perlu retry walau event diabaikan.
     (StatusCode::OK, "ok")
+}
+
+#[derive(Debug, Deserialize)]
+struct SessionRequest {
+    #[serde(default)]
+    pair_id: String,
+    payload: String,
+}
+
+#[derive(Debug, Serialize)]
+struct SessionResponse {
+    ok: bool,
+    message: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct AuthRequest {
+    email: String,
+    password: String,
+}
+
+#[derive(Debug, Serialize)]
+struct AuthResponse {
+    ok: bool,
+    message: String,
+    token: Option<String>,
+}
+
+fn bearer(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get(AUTHORIZATION)?
+        .to_str()
+        .ok()?
+        .strip_prefix("Bearer ")
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+}
+
+fn auth_error(message: &str) -> Json<AuthResponse> {
+    Json(AuthResponse {
+        ok: false,
+        message: message.to_string(),
+        token: None,
+    })
+}
+
+async fn issue_token(state: &WebhookState, user_id: i64) -> Json<AuthResponse> {
+    let (token, token_hash) = crate::client_auth::new_session_token();
+    let expires_at_ms = crate::store::now_ms() + crate::client_auth::SESSION_TTL_MS;
+    match state
+        .app
+        .db
+        .create_client_session(user_id, &token_hash, expires_at_ms)
+        .await
+    {
+        Ok(()) => Json(AuthResponse {
+            ok: true,
+            message: "Berhasil.".to_string(),
+            token: Some(token),
+        }),
+        Err(error) => auth_error(&format!("Gagal membuat sesi: {error}")),
+    }
+}
+
+async fn register(
+    State(state): State<WebhookState>,
+    Json(request): Json<AuthRequest>,
+) -> Json<AuthResponse> {
+    let email = crate::client_auth::normalize_email(&request.email);
+    if !email.contains('@') || email.len() > 254 {
+        return auth_error("Email tidak valid.");
+    }
+    if request.password.chars().count() < 8 {
+        return auth_error("Password minimal 8 karakter.");
+    }
+    let hash = match crate::client_auth::hash_password(&request.password) {
+        Ok(hash) => hash,
+        Err(error) => return auth_error(&format!("Gagal memproses password: {error}")),
+    };
+
+    match state.app.db.create_client(&email, &hash).await {
+        Ok(user_id) => issue_token(&state, user_id).await,
+        Err(crate::store::StoreError::EmailTaken) => auth_error("Email sudah terdaftar."),
+        Err(error) => auth_error(&format!("Gagal mendaftar: {error}")),
+    }
+}
+
+async fn login(
+    State(state): State<WebhookState>,
+    Json(request): Json<AuthRequest>,
+) -> Json<AuthResponse> {
+    let email = crate::client_auth::normalize_email(&request.email);
+    let credentials = match state.app.db.client_credentials(&email).await {
+        Ok(credentials) => credentials,
+        Err(error) => return auth_error(&format!("Gagal login: {error}")),
+    };
+    let Some((user_id, hash)) = credentials else {
+        return auth_error("Email atau password salah.");
+    };
+    if !crate::client_auth::verify_password(&hash, &request.password) {
+        return auth_error("Email atau password salah.");
+    }
+    issue_token(&state, user_id).await
+}
+
+/// Impor sesi Mi yang dikirim APK.
+///
+/// Klien memakai token bearer dari `/v1/auth/login`. Jalur `pair_id` tetap
+/// didukung untuk bot/admin.
+async fn session_upload(
+    State(state): State<WebhookState>,
+    headers: HeaderMap,
+    Json(request): Json<SessionRequest>,
+) -> Json<SessionResponse> {
+    if let Some(token) = bearer(&headers) {
+        let token_hash = crate::client_auth::hash_token(token);
+        let user_id = match state
+            .app
+            .db
+            .user_by_session(&token_hash, crate::store::now_ms())
+            .await
+        {
+            Ok(Some(user_id)) => user_id,
+            Ok(None) => {
+                return Json(SessionResponse {
+                    ok: false,
+                    message: "Sesi login kedaluwarsa. Login ulang di aplikasi.".to_string(),
+                });
+            }
+            Err(error) => {
+                return Json(SessionResponse {
+                    ok: false,
+                    message: format!("Gagal memeriksa sesi: {error}"),
+                });
+            }
+        };
+        let tg_user_id = match state.app.db.telegram_id(user_id).await {
+            Ok(Some(tg_id)) => tg_id,
+            Ok(None) => {
+                return Json(SessionResponse {
+                    ok: false,
+                    message: "Akun klien tidak ditemukan.".to_string(),
+                });
+            }
+            Err(error) => {
+                return Json(SessionResponse {
+                    ok: false,
+                    message: format!("Gagal memuat akun: {error}"),
+                });
+            }
+        };
+        let key = crate::pairing::derive_key(token);
+        return match crate::session_import::import_session(
+            &state.app,
+            &key,
+            tg_user_id,
+            None,
+            &request.payload,
+        )
+        .await
+        {
+            Ok(outcome) => {
+                let ok = matches!(
+                    outcome,
+                    crate::session_import::SessionImport::Imported { .. }
+                );
+                Json(SessionResponse {
+                    ok,
+                    message: outcome.message(),
+                })
+            }
+            Err(error) => Json(SessionResponse {
+                ok: false,
+                message: format!("Gagal menyimpan sesi: {error}"),
+            }),
+        };
+    }
+
+    let Some(pairing) = state.app.pairings.lookup_any(&request.pair_id) else {
+        return Json(SessionResponse {
+            ok: false,
+            message: "Kode pairing tidak valid atau kedaluwarsa.".to_string(),
+        });
+    };
+
+    match crate::session_import::import_session(
+        &state.app,
+        &pairing.key,
+        pairing.tg_user_id,
+        pairing.account_id,
+        &request.payload,
+    )
+    .await
+    {
+        Ok(outcome) => {
+            let imported = matches!(
+                outcome,
+                crate::session_import::SessionImport::Imported { .. }
+            );
+            if imported {
+                state.app.pairings.remove(&request.pair_id);
+            }
+            Json(SessionResponse {
+                ok: imported,
+                message: outcome.message(),
+            })
+        }
+        Err(error) => Json(SessionResponse {
+            ok: false,
+            message: format!("Gagal menyimpan sesi: {error}"),
+        }),
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct WarView {
+    war_date: String,
+    status: String,
+    result_code: Option<i64>,
+    sent_at_ms: Option<i64>,
+    server_ts: Option<i64>,
+    message: String,
+}
+
+#[derive(Debug, Serialize)]
+struct AccountView {
+    label: String,
+    xiaomi_user_id: Option<String>,
+    enabled: bool,
+    send_offset_ms: i64,
+    last_war: Option<WarView>,
+}
+
+#[derive(Debug, Serialize)]
+struct MeResponse {
+    ok: bool,
+    message: String,
+    email: String,
+    credits: i64,
+    accounts: Vec<AccountView>,
+}
+
+impl MeResponse {
+    fn error(message: impl Into<String>) -> Self {
+        Self {
+            ok: false,
+            message: message.into(),
+            email: String::new(),
+            credits: 0,
+            accounts: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct WarRequest {
+    label: String,
+}
+
+#[derive(Debug, Serialize)]
+struct WarResponse {
+    ok: bool,
+    message: String,
+}
+
+async fn client_user(state: &WebhookState, headers: &HeaderMap) -> Result<Option<i64>, String> {
+    let Some(token) = bearer(headers) else {
+        return Ok(None);
+    };
+    let token_hash = crate::client_auth::hash_token(token);
+    state
+        .app
+        .db
+        .user_by_session(&token_hash, crate::store::now_ms())
+        .await
+        .map_err(|error| format!("Gagal memeriksa sesi: {error}"))
+}
+
+/// Ringkasan akun klien: saldo credit, akun Mi, dan war terakhir.
+async fn me(State(state): State<WebhookState>, headers: HeaderMap) -> Json<MeResponse> {
+    let user_id = match client_user(&state, &headers).await {
+        Ok(Some(user_id)) => user_id,
+        Ok(None) => return Json(MeResponse::error("Login diperlukan.")),
+        Err(message) => return Json(MeResponse::error(message)),
+    };
+
+    let email = state
+        .app
+        .db
+        .client_email(user_id)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let credits = match state.app.db.balance(user_id).await {
+        Ok(credits) => credits,
+        Err(error) => return Json(MeResponse::error(format!("Gagal membaca credit: {error}"))),
+    };
+    let accounts = match state.app.db.list_accounts(user_id).await {
+        Ok(accounts) => accounts,
+        Err(error) => return Json(MeResponse::error(format!("Gagal membaca akun: {error}"))),
+    };
+
+    let mut views = Vec::with_capacity(accounts.len());
+    for account in accounts {
+        let last_war = state
+            .app
+            .db
+            .latest_war_run(account.id)
+            .await
+            .ok()
+            .flatten()
+            .map(|run| WarView {
+                war_date: run.war_date,
+                status: run.status,
+                result_code: run.result_code,
+                sent_at_ms: run.sent_at_ms,
+                server_ts: run.server_ts,
+                message: run.message,
+            });
+        views.push(AccountView {
+            label: account.label,
+            xiaomi_user_id: account.xiaomi_user_id,
+            enabled: account.enabled,
+            send_offset_ms: account.send_offset_ms,
+            last_war,
+        });
+    }
+
+    Json(MeResponse {
+        ok: true,
+        message: String::new(),
+        email,
+        credits,
+        accounts: views,
+    })
+}
+
+/// Jadwalkan war untuk akun milik klien yang sedang login.
+async fn start_war(
+    State(state): State<WebhookState>,
+    headers: HeaderMap,
+    Json(request): Json<WarRequest>,
+) -> Json<WarResponse> {
+    let user_id = match client_user(&state, &headers).await {
+        Ok(Some(user_id)) => user_id,
+        Ok(None) => {
+            return Json(WarResponse {
+                ok: false,
+                message: "Login diperlukan.".to_string(),
+            });
+        }
+        Err(message) => {
+            return Json(WarResponse { ok: false, message });
+        }
+    };
+
+    let Some(account) = state
+        .app
+        .db
+        .account_by_label(user_id, request.label.trim())
+        .await
+        .ok()
+        .flatten()
+    else {
+        return Json(WarResponse {
+            ok: false,
+            message: "Akun tidak ditemukan.".to_string(),
+        });
+    };
+
+    match state.app.db.count_active_war_runs(user_id).await {
+        Ok(active) if active >= i64::from(state.app.config.limits.max_concurrent_wars) => {
+            return Json(WarResponse {
+                ok: false,
+                message: "Batas war aktif tercapai; tunggu war lain selesai.".to_string(),
+            });
+        }
+        Ok(_) => {}
+        Err(error) => {
+            return Json(WarResponse {
+                ok: false,
+                message: format!("Gagal memeriksa war aktif: {error}"),
+            });
+        }
+    }
+
+    match crate::war::scheduler::schedule_silent(Arc::clone(&state.app), account, user_id).await {
+        Ok((_, midnight_ms)) => Json(WarResponse {
+            ok: true,
+            message: format!("War dijadwalkan pada {}.", format_gmt8(midnight_ms)),
+        }),
+        Err(error) => Json(WarResponse {
+            ok: false,
+            message: format!("Gagal menjadwalkan war: {error}"),
+        }),
+    }
 }
 
 async fn process(state: &WebhookState, body: &MidtransBody) -> Result<()> {
@@ -132,4 +538,69 @@ async fn process(state: &WebhookState, body: &MidtransBody) -> Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD;
+    use migate::{LoginBundle, PassTokenSession, SessionCipher};
+
+    use super::*;
+    use crate::state::test_support::TempDir;
+
+    /// Unggah sesi dengan bearer token harus memakai baris user klien yang ada,
+    /// bukan membuat user baru dari id internal.
+    #[tokio::test]
+    async fn session_upload_with_bearer_keeps_client_identity() {
+        let db = crate::store::test_db().await;
+        let user_id = db.create_client("klien@example.com", "hash").await.unwrap();
+        let token = "token-uji";
+        db.create_client_session(
+            user_id,
+            &crate::client_auth::hash_token(token),
+            crate::store::now_ms() + crate::client_auth::SESSION_TTL_MS,
+        )
+        .await
+        .unwrap();
+
+        let key = crate::pairing::derive_key(token);
+        let bundle = LoginBundle {
+            session: PassTokenSession {
+                user_id: "xiaomi-9".to_string(),
+                pass_token: "pass".to_string(),
+                device_id: "dev".to_string(),
+            },
+            service_cookies: std::collections::HashMap::new(),
+            service_obtained_at_ms: 1,
+        };
+        let payload = STANDARD.encode(SessionCipher::new(&key).encrypt(&bundle).unwrap());
+
+        let temp = TempDir::new();
+        let state = WebhookState {
+            app: Arc::new(AppState::for_test(db.clone(), temp.path())),
+            bot: Bot::new("123:test"),
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert(AUTHORIZATION, format!("Bearer {token}").parse().unwrap());
+
+        let Json(response) = session_upload(
+            State(state),
+            headers,
+            Json(SessionRequest {
+                pair_id: String::new(),
+                payload,
+            }),
+        )
+        .await;
+        assert!(response.ok, "{}", response.message);
+
+        assert!(
+            db.account_by_xiaomi_user_id(user_id, "xiaomi-9")
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(db.list_accounts(user_id).await.unwrap().len(), 1);
+    }
 }

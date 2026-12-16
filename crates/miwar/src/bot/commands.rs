@@ -47,6 +47,14 @@ pub enum Command {
     /// Beri credit (admin): /grant <tg_id> <jumlah>
     #[command(parse_with = "split")]
     Grant { tg_id: i64, credits: i64 },
+    /// Info klien aplikasi (admin): /clientinfo <kode_klien>
+    ClientInfo(String),
+    /// Beri credit ke klien aplikasi (admin): /grantclient <kode_klien> <jumlah>
+    #[command(parse_with = "split")]
+    GrantClient { code: String, credits: i64 },
+    /// Jadwalkan war akun klien (admin): /warclient <kode_klien> <label>
+    #[command(parse_with = "split")]
+    WarClient { code: String, label: String },
     /// Tampilkan bantuan.
     Help,
 }

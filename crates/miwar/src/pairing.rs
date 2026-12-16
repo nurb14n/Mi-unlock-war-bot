@@ -30,6 +30,8 @@ pub struct PairingMatch {
     pub key: [u8; 32],
     /// Akun yang dipilih saat `/pair <label>`, bila ada.
     pub account_id: Option<i64>,
+    /// Pemilik kode pairing.
+    pub tg_user_id: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -89,7 +91,21 @@ impl PairingStore {
             .map(|pairing| PairingMatch {
                 key: pairing.key,
                 account_id: pairing.account_id,
+                tg_user_id: pairing.tg_user_id,
             })
+    }
+
+    /// Lookup tanpa memeriksa user, untuk klien HTTP yang hanya memegang kode.
+    #[must_use]
+    pub fn lookup_any(&self, pair_id: &str) -> Option<PairingMatch> {
+        let now = now_ms();
+        let mut guard = self.lock();
+        guard.retain(|_, pairing| pairing.expires_at_ms > now);
+        guard.get(pair_id).map(|pairing| PairingMatch {
+            key: pairing.key,
+            account_id: pairing.account_id,
+            tg_user_id: pairing.tg_user_id,
+        })
     }
 
     /// Hapus pairing setelah berhasil dipakai.
@@ -166,7 +182,8 @@ mod tests {
             store.lookup(&pair_id, 42),
             Some(PairingMatch {
                 key: derive_key(&code),
-                account_id: None
+                account_id: None,
+                tg_user_id: 42,
             })
         );
     }
@@ -184,6 +201,17 @@ mod tests {
         let (pair_id, _) = store.create(42, None);
         assert_eq!(store.lookup(&pair_id, 7), None);
         assert!(store.lookup(&pair_id, 42).is_some());
+    }
+
+    #[test]
+    fn http_lookup_reveals_owner() {
+        let store = PairingStore::default();
+        let (pair_id, _) = store.create(42, Some(7));
+        let pairing = store.lookup_any(&pair_id).unwrap();
+        assert_eq!(pairing.tg_user_id, 42);
+        assert_eq!(pairing.account_id, Some(7));
+        store.remove(&pair_id);
+        assert_eq!(store.lookup_any(&pair_id), None);
     }
 
     #[test]

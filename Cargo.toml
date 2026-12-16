@@ -12,6 +12,7 @@ repository = "https://github.com/nurb14n/Mi-unlock-war-bot"
 [workspace.dependencies]
 aes-gcm = "0.10"
 anyhow = "1"
+argon2 = "0.5"
 axum = "0.8"
 base64 = "0.22"
 rand = "0.8"

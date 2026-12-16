@@ -40,6 +40,12 @@ pub enum StoreError {
 
     #[error("transisi status tidak valid: {from} -> {to}")]
     InvalidTransition { from: String, to: String },
+
+    #[error("sesi: {0}")]
+    Session(#[from] migate::Error),
+
+    #[error("email sudah terdaftar")]
+    EmailTaken,
 }
 
 impl Db {

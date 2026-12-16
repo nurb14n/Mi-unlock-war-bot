@@ -2,9 +2,6 @@
 
 use std::sync::Arc;
 
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
-use migate::{LoginBundle, SessionCipher};
 use miwar_core::time::format_gmt8;
 use teloxide::prelude::*;
 use teloxide::types::{CallbackQuery, InputFile, ParseMode};
@@ -314,6 +311,112 @@ pub async fn handle_command(
                     .await?;
             }
         }
+        Command::ClientInfo(email) => {
+            let email = crate::client_auth::normalize_email(&email);
+            if !is_admin(&state, tg_id) {
+                bot.send_message(msg.chat.id, "Hanya admin.").await?;
+            } else if let Some(target) = state.db.client_user_id_by_email(&email).await? {
+                let accounts = state.db.list_accounts(target).await?;
+                let credits = state.db.balance(target).await?;
+                let mut text = format!("Klien {email}\nCredit: {credits}");
+                if accounts.is_empty() {
+                    text.push_str("\nBelum ada akun.");
+                }
+                for account in accounts {
+                    text.push_str(&format!(
+                        "\n#{} {} - {}",
+                        account.id,
+                        account.label,
+                        account.xiaomi_user_id.as_deref().unwrap_or("belum tertaut")
+                    ));
+                }
+                bot.send_message(msg.chat.id, text).await?;
+            } else {
+                bot.send_message(msg.chat.id, "Klien tidak ditemukan.")
+                    .await?;
+            }
+        }
+        Command::GrantClient { code, credits } => {
+            let email = crate::client_auth::normalize_email(&code);
+            if !is_admin(&state, tg_id) {
+                bot.send_message(msg.chat.id, "Hanya admin.").await?;
+            } else if credits <= 0 {
+                bot.send_message(msg.chat.id, "Jumlah credit harus lebih dari 0.")
+                    .await?;
+            } else if let Some(target) = state.db.client_user_id_by_email(&email).await? {
+                let key = format!("admin-grant-client:{}:{}:{email}", msg.chat.id, msg.id);
+                state
+                    .db
+                    .grant(
+                        target,
+                        credits,
+                        "admin_grant",
+                        &format!("client:{email}"),
+                        &key,
+                    )
+                    .await?;
+                let balance = state.db.balance(target).await?;
+                bot.send_message(
+                    msg.chat.id,
+                    format!("{credits} credit dikirim ke klien {email}. Saldo: {balance}"),
+                )
+                .await?;
+            } else {
+                bot.send_message(
+                    msg.chat.id,
+                    "Klien tidak ditemukan. Klien harus mendaftar di aplikasi dulu.",
+                )
+                .await?;
+            }
+        }
+        Command::WarClient { code, label } => {
+            let email = crate::client_auth::normalize_email(&code);
+            if !is_admin(&state, tg_id) {
+                bot.send_message(msg.chat.id, "Hanya admin.").await?;
+            } else if let Some(target) = state.db.client_user_id_by_email(&email).await? {
+                if let Some(account) = state.db.account_by_label(target, label.trim()).await? {
+                    let active = state.db.count_active_war_runs(target).await?;
+                    if active >= i64::from(state.config.limits.max_concurrent_wars) {
+                        bot.send_message(msg.chat.id, "Batas war aktif klien tercapai.")
+                            .await?;
+                    } else {
+                        match crate::war::scheduler::schedule(
+                            bot.clone(),
+                            msg.chat.id,
+                            Arc::clone(&state),
+                            account,
+                            target,
+                        )
+                        .await
+                        {
+                            Ok((_, midnight_ms)) => {
+                                bot.send_message(
+                                    msg.chat.id,
+                                    format!(
+                                        "War klien dijadwalkan pada {}.",
+                                        format_gmt8(midnight_ms)
+                                    ),
+                                )
+                                .await?;
+                            }
+                            Err(error) => {
+                                bot.send_message(
+                                    msg.chat.id,
+                                    format!("Gagal menjadwalkan war klien: {error}"),
+                                )
+                                .await?;
+                            }
+                        }
+                    }
+                } else {
+                    bot.send_message(msg.chat.id, "Akun klien tidak ditemukan.")
+                        .await?;
+                }
+            } else {
+                bot.send_message(msg.chat.id, "Klien tidak ditemukan.")
+                    .await?;
+            }
+        }
         Command::Grant { tg_id, credits } => {
             if !is_admin(&state, tg_id) {
                 bot.send_message(msg.chat.id, "Hanya admin yang bisa memakai /grant.")
@@ -482,103 +585,31 @@ async fn handle_session_upload(
         return Ok(());
     };
 
-    let Ok(bytes) = STANDARD.decode(payload) else {
-        bot.send_message(msg.chat.id, "Payload sesi bukan base64 valid.")
-            .await?;
-        return Ok(());
-    };
-    let Ok(bundle) = SessionCipher::new(&pairing.key).decrypt::<LoginBundle>(&bytes) else {
-        bot.send_message(
-            msg.chat.id,
-            "Gagal mendekripsi sesi. Pastikan kode pairing yang dimasukkan benar.",
-        )
-        .await?;
-        return Ok(());
-    };
-    let session = bundle.session.clone();
-
-    let user_id = upsert_user(state, msg, tg_id).await?;
-
-    let account = if let Some(account_id) = pairing.account_id {
-        state.db.account_by_id(account_id).await?
-    } else if let Some(account) = state
-        .db
-        .account_by_xiaomi_user_id(user_id, &session.user_id)
-        .await?
-    {
-        Some(account)
-    } else {
-        let unlinked = state.db.unlinked_accounts(user_id).await?;
-        if unlinked.len() == 1 {
-            unlinked.into_iter().next()
-        } else {
-            None
-        }
-    };
-
-    let Some(account) = account else {
-        bot.send_message(
-            msg.chat.id,
-            format!(
-                "Tidak bisa menentukan akun untuk Xiaomi user ID {}. Gunakan /pair <label> \
-                 atau pastikan hanya ada satu akun yang belum tertaut.",
-                session.user_id
-            ),
-        )
-        .await?;
-        return Ok(());
-    };
-
-    if let Some(existing) = &account.xiaomi_user_id {
-        if existing != &session.user_id {
-            bot.send_message(
-                msg.chat.id,
-                format!(
-                    "Akun '{}' sudah tertaut ke Xiaomi user ID {existing}, bukan {}.",
-                    account.label, session.user_id
-                ),
-            )
-            .await?;
-            return Ok(());
-        }
-    }
-
-    if let Err(error) = state
-        .db
-        .set_account_identity(account.id, &session.user_id, &session.device_id)
-        .await
-    {
-        if crate::store::is_unique_violation(&error) {
-            bot.send_message(
-                msg.chat.id,
-                format!(
-                    "Xiaomi user ID {} sudah tertaut ke akun lain.",
-                    session.user_id
-                ),
-            )
-            .await?;
-            return Ok(());
-        }
-        return Err(error.into());
-    }
-
-    state.sessions.save(&account.id.to_string(), &session)?;
-    let has_service_token = if let Some(token) = bundle.service_token() {
-        state
-            .sessions
-            .save_service_token(&account.id.to_string(), &token)?;
-        true
-    } else {
-        false
-    };
-    state.pairings.remove(pair_id);
-
-    send_view(
-        bot,
-        msg.chat.id,
-        views::import_success(&account.label, has_service_token),
+    let outcome = crate::session_import::import_session(
+        state,
+        &pairing.key,
+        pairing.tg_user_id,
+        pairing.account_id,
+        payload,
     )
     .await?;
+    match outcome {
+        crate::session_import::SessionImport::Imported {
+            label,
+            service_token,
+        } => {
+            state.pairings.remove(pair_id);
+            send_view(
+                bot,
+                msg.chat.id,
+                views::import_success(&label, service_token),
+            )
+            .await?;
+        }
+        other => {
+            bot.send_message(msg.chat.id, other.message()).await?;
+        }
+    }
     Ok(())
 }
 

@@ -17,6 +17,7 @@ pub struct WarRun {
     pub server_ts: Option<i64>,
     pub result_code: Option<i64>,
     pub credit_ledger_id: Option<i64>,
+    pub message: String,
 }
 
 /// Run yang belum selesai, dipakai rekonsiliasi startup.
@@ -95,13 +96,35 @@ impl Db {
     ) -> Result<Option<WarRun>, sqlx::Error> {
         sqlx::query_as::<_, WarRun>(
             "SELECT id, account_id, war_date, status, offset_ms, credits, sent_at_ms,
-                    est_arrival_ms, server_ts, result_code, credit_ledger_id
+                    est_arrival_ms, server_ts, result_code, credit_ledger_id, message
              FROM war_runs WHERE account_id = ? AND war_date = ?",
         )
         .bind(account_id)
         .bind(war_date)
         .fetch_optional(self.pool())
         .await
+    }
+
+    /// Run terakhir untuk satu akun (untuk dashboard klien).
+    pub async fn latest_war_run(&self, account_id: i64) -> Result<Option<WarRun>, sqlx::Error> {
+        sqlx::query_as::<_, WarRun>(
+            "SELECT id, account_id, war_date, status, offset_ms, credits, sent_at_ms,
+                    est_arrival_ms, server_ts, result_code, credit_ledger_id, message
+             FROM war_runs WHERE account_id = ? ORDER BY id DESC LIMIT 1",
+        )
+        .bind(account_id)
+        .fetch_optional(self.pool())
+        .await
+    }
+
+    pub async fn set_war_message(&self, run_id: i64, message: &str) -> Result<(), sqlx::Error> {
+        sqlx::query("UPDATE war_runs SET message = ?, updated_at_ms = ? WHERE id = ?")
+            .bind(message)
+            .bind(now_ms())
+            .bind(run_id)
+            .execute(self.pool())
+            .await?;
+        Ok(())
     }
 
     /// Hapus run yang gagal sebelum dikirim agar bisa dijadwalkan ulang.

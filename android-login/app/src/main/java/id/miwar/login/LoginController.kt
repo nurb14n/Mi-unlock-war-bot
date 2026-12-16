@@ -1,0 +1,421 @@
+package id.miwar.login
+
+import android.content.Context
+import android.graphics.BitmapFactory
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
+
+data class ClientAccount(
+    val label: String,
+    val xiaomiUserId: String?,
+    val lastStatus: String?,
+    val lastMessage: String?,
+)
+
+data class LoginUiState(
+    val username: String = "",
+    val password: String = "",
+    val authToken: String = "",
+    val email: String = "",
+    val authEmail: String = "",
+    val authPassword: String = "",
+    val registerMode: Boolean = false,
+    val credits: Long = 0,
+    val accounts: List<ClientAccount> = emptyList(),
+    val dashboardLoading: Boolean = false,
+    val loading: Boolean = false,
+    val status: String? = null,
+    val error: String? = null,
+    val session: PassTokenSession? = null,
+    val captcha: ImageBitmap? = null,
+    val captchaError: Boolean = false,
+    val captchaPurpose: CaptchaPurpose? = null,
+    val verifyOptions: List<Int>? = null,
+    val addressType: String? = null,
+    val codeSent: Boolean = false,
+    val remaining: Int? = null,
+)
+
+/** State machine login Mi + pengiriman sesi ke bot. */
+class LoginController(private val scope: CoroutineScope) {
+    var state by mutableStateOf(LoginUiState())
+        private set
+
+    private var auth = XiaomiAuth()
+    private val http = OkHttpClient()
+
+    fun restore(context: Context) {
+        state = state.copy(
+            authToken = SessionPrefs.authToken(context),
+            email = SessionPrefs.clientEmail(context),
+            session = SessionPrefs.load(context),
+        )
+        if (state.authToken.isNotEmpty()) {
+            refreshDashboard()
+        }
+    }
+
+    /** Muat saldo credit dan daftar akun dari server. */
+    fun refreshDashboard() {
+        val current = state
+        if (current.authToken.isBlank()) {
+            return
+        }
+        state = current.copy(dashboardLoading = true)
+        scope.launch {
+            val response = authorizedCall(current.authToken, "/v1/me", null)
+            val result = try {
+                JSONObject(response)
+            } catch (_: Exception) {
+                null
+            }
+            if (result?.optBoolean("ok") == true) {
+                val array = result.optJSONArray("accounts")
+                val accounts = buildList {
+                    for (index in 0 until (array?.length() ?: 0)) {
+                        val item = array?.optJSONObject(index) ?: continue
+                        val last = item.optJSONObject("last_war")
+                        add(
+                            ClientAccount(
+                                label = item.optString("label"),
+                                xiaomiUserId = item.optString("xiaomi_user_id")
+                                    .takeIf { it.isNotEmpty() },
+                                lastStatus = last?.optString("status")
+                                    ?.takeIf { it.isNotEmpty() },
+                                lastMessage = last?.optString("message")
+                                    ?.takeIf { it.isNotEmpty() },
+                            ),
+                        )
+                    }
+                }
+                state = state.copy(
+                    dashboardLoading = false,
+                    credits = result.optLong("credits"),
+                    email = result.optString("email").ifEmpty { state.email },
+                    accounts = accounts,
+                )
+            } else {
+                state = state.copy(
+                    dashboardLoading = false,
+                    error = result?.optString("message").orEmpty()
+                        .ifEmpty { response.ifEmpty { "Tidak ada respons server." } },
+                )
+            }
+        }
+    }
+
+    /** Jadwalkan war untuk satu akun Mi milik klien. */
+    fun startWar(label: String) {
+        val current = state
+        if (current.authToken.isBlank()) {
+            return
+        }
+        state = current.copy(
+            dashboardLoading = true,
+            error = null,
+            status = "Menjadwalkan war...",
+        )
+        scope.launch {
+            val body = JSONObject().put("label", label).toString()
+            val response = authorizedCall(current.authToken, "/v1/war", body)
+            val result = try {
+                JSONObject(response)
+            } catch (_: Exception) {
+                null
+            }
+            val ok = result?.optBoolean("ok") == true
+            val message = result?.optString("message").orEmpty()
+                .ifEmpty { response.ifEmpty { "Tidak ada respons server." } }
+            state = state.copy(
+                dashboardLoading = false,
+                status = if (ok) message else null,
+                error = if (ok) null else message,
+            )
+            if (ok) {
+                refreshDashboard()
+            }
+        }
+    }
+
+    private suspend fun authorizedCall(token: String, path: String, body: String?): String =
+        withContext(Dispatchers.IO) {
+            val builder = Request.Builder()
+                .url("$SERVER_URL$path")
+                .header("Authorization", "Bearer $token")
+            val request = if (body == null) {
+                builder.get().build()
+            } else {
+                builder.post(body.toRequestBody("application/json".toMediaType())).build()
+            }
+            http.newCall(request).execute().use { it.body?.string().orEmpty() }
+        }
+
+    fun updateAuthEmail(value: String) {
+        state = state.copy(authEmail = value)
+    }
+
+    fun updateAuthPassword(value: String) {
+        state = state.copy(authPassword = value)
+    }
+
+    fun toggleAuthMode() {
+        state = state.copy(registerMode = !state.registerMode, error = null, status = null)
+    }
+
+    /** Login atau daftar akun klien (email + password). */
+    fun submitAuth(context: Context) {
+        val current = state
+        val email = current.authEmail.trim()
+        if (!email.contains('@')) {
+            state = current.copy(error = "Masukkan email yang valid.")
+            return
+        }
+        if (current.authPassword.length < 8) {
+            state = current.copy(error = "Password minimal 8 karakter.")
+            return
+        }
+
+        state = current.copy(
+            loading = true,
+            error = null,
+            status = if (current.registerMode) "Mendaftar akun..." else "Login akun...",
+        )
+        scope.launch {
+            val endpoint = if (current.registerMode) "/v1/auth/register" else "/v1/auth/login"
+            val response = withContext(Dispatchers.IO) {
+                val body = JSONObject()
+                    .put("email", email)
+                    .put("password", current.authPassword)
+                    .toString()
+                val request = Request.Builder()
+                    .url("$SERVER_URL$endpoint")
+                    .post(body.toRequestBody("application/json".toMediaType()))
+                    .build()
+                http.newCall(request).execute().use { it.body?.string().orEmpty() }
+            }
+            val result = try {
+                JSONObject(response)
+            } catch (_: Exception) {
+                null
+            }
+            val ok = result?.optBoolean("ok") == true
+            val token = result?.optString("token").orEmpty()
+            if (ok && token.isNotEmpty()) {
+                SessionPrefs.saveAuth(context, token, email)
+                state = state.copy(
+                    loading = false,
+                    authToken = token,
+                    email = email,
+                    authPassword = "",
+                    status = "Login berhasil.",
+                    error = null,
+                )
+            } else {
+                state = state.copy(
+                    loading = false,
+                    status = null,
+                    error = result?.optString("message").orEmpty().ifEmpty {
+                        response.ifEmpty { "Tidak ada respons server." }
+                    },
+                )
+            }
+        }
+    }
+
+    fun logoutClient(context: Context) {
+        SessionPrefs.clear(context)
+        SessionPrefs.clearAuth(context)
+        auth.reset()
+        state = LoginUiState()
+    }
+
+    fun updateUsername(value: String) {
+        state = state.copy(username = value)
+    }
+
+    fun updatePassword(value: String) {
+        state = state.copy(password = value)
+    }
+
+    fun login(context: Context) {
+        val current = state
+        if (current.username.isBlank() || current.password.isBlank()) {
+            state = current.copy(error = "Isi akun dan password Mi.")
+            return
+        }
+        state = current.copy(loading = true, error = null, status = "Login ke akun Mi...")
+        scope.launch {
+            val event = auth.login(current.username.trim(), current.password)
+            state = state.copy(loading = false, password = "")
+            handle(context, event)
+        }
+    }
+
+    fun submitCaptcha(context: Context, code: String) {
+        val purpose = state.captchaPurpose ?: return
+        if (code.isBlank()) return
+        state = state.copy(captcha = null, loading = true, error = null)
+        scope.launch {
+            val event = if (purpose == CaptchaPurpose.LOGIN) {
+                auth.submitLoginCaptcha(code)
+            } else {
+                auth.submitSendCaptcha(code)
+            }
+            state = state.copy(loading = false)
+            handle(context, event)
+        }
+    }
+
+    fun chooseVerify(context: Context, option: Int) {
+        val addressType = if (option == 4) "PH" else "EM"
+        state = state.copy(verifyOptions = null, loading = true, addressType = addressType)
+        scope.launch {
+            val event = auth.sendCode(addressType)
+            state = state.copy(loading = false)
+            handle(context, event)
+        }
+    }
+
+    fun submitVerifyCode(context: Context, code: String) {
+        val addressType = state.addressType ?: return
+        if (code.isBlank()) return
+        state = state.copy(loading = true, codeSent = false, error = null)
+        scope.launch {
+            val event = auth.verifyCode(addressType, code)
+            state = state.copy(loading = false)
+            handle(context, event)
+        }
+    }
+
+    fun resendCode(context: Context) {
+        val addressType = state.addressType ?: return
+        state = state.copy(codeSent = false, loading = true, error = null)
+        scope.launch {
+            val event = auth.sendCode(addressType)
+            state = state.copy(loading = false)
+            handle(context, event)
+        }
+    }
+
+    fun dismissCaptcha() {
+        state = state.copy(captcha = null, captchaPurpose = null)
+    }
+
+    fun dismissVerify() {
+        state = state.copy(verifyOptions = null)
+    }
+
+    fun dismissCode() {
+        state = state.copy(codeSent = false)
+    }
+
+    fun logout(context: Context) {
+        SessionPrefs.clear(context)
+        auth.reset()
+        state = state.copy(session = null)
+    }
+
+    fun send() {
+        val current = state
+        val session = current.session ?: return
+        if (current.authToken.isBlank()) {
+            state = current.copy(error = "Login akun klien dulu.")
+            return
+        }
+
+        state = current.copy(loading = true, error = null, status = "Mengambil service token...")
+        scope.launch {
+            var warning: String? = null
+            val service = try {
+                auth.serviceLogin(session)
+            } catch (error: Exception) {
+                warning = "Service token gagal: ${error.message}"
+                null
+            }
+            val payload = SessionCrypto.encryptPayload(
+                current.authToken,
+                session,
+                service?.cookies ?: emptyMap(),
+            )
+
+            state = state.copy(status = "Mengirim sesi ke server...")
+            val body = JSONObject()
+                .put("payload", payload)
+                .toString()
+            val response = authorizedCall(current.authToken, "/v1/session", body)
+
+            val result = try {
+                JSONObject(response)
+            } catch (_: Exception) {
+                null
+            }
+            val ok = result?.optBoolean("ok") == true
+            val message = result?.optString("message").orEmpty().ifEmpty {
+                response.ifEmpty { "Tidak ada respons server." }
+            }
+            val combined = if (warning == null) message else "$message ($warning)"
+            state = state.copy(
+                loading = false,
+                status = if (ok) combined else null,
+                error = if (ok) null else combined,
+            )
+            if (ok) {
+                refreshDashboard()
+            }
+        }
+    }
+
+    private fun handle(context: Context, event: AuthEvent) {
+        when (event) {
+            is AuthEvent.Done -> {
+                SessionPrefs.save(context, event.session)
+                state = state.copy(
+                    session = event.session,
+                    status = "Akun Mi terhubung.",
+                    error = null,
+                )
+            }
+            is AuthEvent.Captcha -> state = state.copy(
+                captcha = decode(event.image),
+                captchaError = event.error,
+                captchaPurpose = event.purpose,
+                status = if (event.purpose == CaptchaPurpose.LOGIN) {
+                    "Masukkan kode captcha login."
+                } else {
+                    "Masukkan kode captcha untuk mengirim kode verifikasi."
+                },
+            )
+            is AuthEvent.Verify -> state = state.copy(
+                verifyOptions = event.options,
+                status = "Pilih metode verifikasi.",
+            )
+            is AuthEvent.CodeSent -> state = state.copy(
+                codeSent = true,
+                addressType = event.addressType,
+                remaining = event.remaining,
+                status = "Kode dikirim ke ${if (event.addressType == "EM") "email" else "HP"}.",
+            )
+            is AuthEvent.WrongCode -> state = state.copy(error = event.message)
+            is AuthEvent.Error -> state = state.copy(error = event.message, status = null)
+        }
+    }
+
+    private fun decode(bytes: ByteArray): ImageBitmap? =
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+
+    companion object {
+        private const val SERVER_URL = "https://mi.mockara.my.id"
+    }
+}
