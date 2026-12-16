@@ -20,42 +20,6 @@ use crate::state::AppState;
 use crate::store::accounts::Account;
 use crate::war::{calibrate, clock};
 
-/// Cek status akun sekarang tanpa apply dan tanpa memakai credit.
-pub async fn check(state: &AppState, account: &Account) -> Result<String> {
-    let account_key = account.id.to_string();
-    let session = state
-        .sessions
-        .load(&account_key)?
-        .ok_or_else(|| anyhow!("sesi akun hilang; login ulang lewat APK"))?;
-    let service = state
-        .sessions
-        .load_service_token(&account_key)?
-        .ok_or_else(|| anyhow!("service token hilang; login ulang lewat APK"))?;
-    let token = service
-        .cookies
-        .get("new_bbs_serviceToken")
-        .ok_or_else(|| anyhow!("service token tidak valid; login ulang lewat APK"))?;
-
-    let http = crate::http::build_client(Some(&account.proxy_url))?;
-    let client = MiCommunityClient::new(http, headers(&session, token)?);
-    let status = client.state().await?;
-
-    let latency = calibrate::measure_one_way(3)
-        .await
-        .map(|ms| format!(" | estimasi satu arah {ms} ms"))
-        .unwrap_or_default();
-    let proxy = if account.proxy_url.is_empty() {
-        ""
-    } else {
-        " | proxy aktif"
-    };
-
-    Ok(format!(
-        "Akun '{}': [{}] {}{latency}{proxy}",
-        account.label, status.code, status.message
-    ))
-}
-
 #[derive(Debug, Clone)]
 pub struct WarOutcome {
     pub label: String,
@@ -357,19 +321,15 @@ async fn execute_inner(
 
             let mut message = parsed.message;
             if matches!(apply_result, ApplyResult::QuotaReached) {
-                if is_test_run(war_date) {
-                    message.push_str(" (run uji: offset tidak diubah)");
-                } else {
-                    offset_ms = next_offset(
-                        offset_ms,
-                        OffsetOutcome::QuotaReached {
-                            arrived_before_midnight: arrived_before,
-                        },
-                        config.offset_policy(),
-                    );
-                    state.db.set_account_offset(account.id, offset_ms).await?;
-                    message.push_str(&format!(" (offset baru: {offset_ms} ms)"));
-                }
+                offset_ms = next_offset(
+                    offset_ms,
+                    OffsetOutcome::QuotaReached {
+                        arrived_before_midnight: arrived_before,
+                    },
+                    config.offset_policy(),
+                );
+                state.db.set_account_offset(account.id, offset_ms).await?;
+                message.push_str(&format!(" (offset baru: {offset_ms} ms)"));
             }
 
             let mut outcome = WarOutcome::new(account, WarStatus::Failed, message, offset_ms);
@@ -502,20 +462,9 @@ pub(super) fn headers(session: &PassTokenSession, token: &str) -> Result<HeaderM
     Ok(headers)
 }
 
-/// Run uji memakai tanggal `test-*` dan tidak boleh mengubah offset belajar.
-fn is_test_run(war_date: &str) -> bool {
-    war_date.starts_with("test-")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_runs_do_not_learn_offsets() {
-        assert!(is_test_run("test-1797400000000"));
-        assert!(!is_test_run("2026-12-17"));
-    }
 
     #[test]
     fn headers_contain_device_and_token() {

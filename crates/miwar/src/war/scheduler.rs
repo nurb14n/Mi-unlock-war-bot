@@ -51,28 +51,6 @@ pub async fn schedule(
     Ok((run_id, midnight_ms))
 }
 
-/// Jalankan war ±15 detik dari sekarang untuk pengujian admin.
-pub async fn schedule_now(
-    bot: Bot,
-    chat_id: ChatId,
-    state: Arc<AppState>,
-    account: Account,
-    user_id: i64,
-) -> Result<i64> {
-    let now = crate::store::now_ms();
-    let war_date = format!("test-{now}");
-    schedule_at(
-        bot,
-        chat_id,
-        state,
-        account,
-        user_id,
-        now.saturating_add(15_000),
-        &war_date,
-    )
-    .await
-}
-
 async fn schedule_at(
     bot: Bot,
     chat_id: ChatId,

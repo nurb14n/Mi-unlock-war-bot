@@ -138,60 +138,6 @@ pub async fn handle_command(
                     .await?;
             }
         }
-        Command::WarCheck(label) => {
-            if let Some(account) = state.db.account_by_label(user_id, label.trim()).await? {
-                match crate::war::runner::check(&state, &account).await {
-                    Ok(text) => {
-                        bot.send_message(msg.chat.id, text).await?;
-                    }
-                    Err(error) => {
-                        bot.send_message(msg.chat.id, format!("Cek gagal: {error:#}"))
-                            .await?;
-                    }
-                }
-            } else {
-                bot.send_message(msg.chat.id, "Akun tidak ditemukan.")
-                    .await?;
-            }
-        }
-        Command::WarNow(label) => {
-            if !is_admin(&state, tg_id) {
-                bot.send_message(msg.chat.id, "Hanya admin.").await?;
-            } else if state.db.count_active_war_runs(user_id).await?
-                >= i64::from(state.config.limits.max_concurrent_wars)
-            {
-                bot.send_message(msg.chat.id, "Batas war aktif tercapai.")
-                    .await?;
-            } else if let Some(account) = state.db.account_by_label(user_id, label.trim()).await? {
-                match crate::war::scheduler::schedule_now(
-                    bot.clone(),
-                    msg.chat.id,
-                    Arc::clone(&state),
-                    account,
-                    user_id,
-                )
-                .await
-                {
-                    Ok(_) => {
-                        bot.send_message(
-                            msg.chat.id,
-                            "War uji dijalankan (±15 detik); hasil dikirim ke chat ini.",
-                        )
-                        .await?;
-                    }
-                    Err(error) => {
-                        bot.send_message(
-                            msg.chat.id,
-                            format!("Gagal menjalankan war uji: {error}"),
-                        )
-                        .await?;
-                    }
-                }
-            } else {
-                bot.send_message(msg.chat.id, "Akun tidak ditemukan.")
-                    .await?;
-            }
-        }
         Command::Add(label) => {
             let label = label.trim();
             if label.is_empty() || label.chars().count() > 32 {
@@ -633,21 +579,20 @@ async fn handle_session_upload(
     }
 
     state.sessions.save(&account.id.to_string(), &session)?;
-    let mut service_note = " Service token tidak ada; login ulang lewat APK saat diperlukan.";
-    if let Some(token) = bundle.service_token() {
+    let has_service_token = if let Some(token) = bundle.service_token() {
         state
             .sessions
             .save_service_token(&account.id.to_string(), &token)?;
-        service_note = " Service token disimpan.";
-    }
+        true
+    } else {
+        false
+    };
     state.pairings.remove(pair_id);
 
-    bot.send_message(
+    send_view(
+        bot,
         msg.chat.id,
-        format!(
-            "Sesi akun '{}' berhasil disimpan.{service_note}",
-            account.label
-        ),
+        views::import_success(&account.label, has_service_token),
     )
     .await?;
     Ok(())

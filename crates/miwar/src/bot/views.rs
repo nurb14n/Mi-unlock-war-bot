@@ -146,6 +146,31 @@ pub fn pairing(label: Option<&str>, code: &str) -> View {
     )
 }
 
+pub fn import_success(label: &str, service_token: bool) -> View {
+    let token_line = if service_token {
+        "Service token disimpan."
+    } else {
+        "Service token tidak ada; login ulang lewat APK saat diperlukan."
+    };
+    View::new(
+        format!(
+            "<b>Sesi akun '{}' berhasil disimpan.</b>\n{token_line}\n\n\
+             Langkah berikutnya:\n\
+             1. Pastikan credit cukup (/credits)\n\
+             2. Jadwalkan war: <code>/war {}</code>",
+            escape_html(label),
+            escape_html(label)
+        ),
+        vec![
+            vec![
+                button("👤 Akun", "menu:accounts"),
+                button("💳 Credit", "menu:credits"),
+            ],
+            vec![button("🏠 Menu", "menu:main")],
+        ],
+    )
+}
+
 pub fn confirm_remove(account: &Account) -> View {
     View::new(
         format!(
@@ -196,7 +221,6 @@ pub fn help(admin: bool) -> View {
          /add &lt;label&gt; - tambah akun\n\
          /accounts - daftar akun\n\
          /pair &lt;label&gt; - kode kirim sesi dari APK\n\
-         /warcheck &lt;label&gt; - cek akun tanpa apply\n\
          /war &lt;label&gt; - jadwalkan war 00:00 GMT+8\n\
          /credits - saldo credit\n\
          /buy &lt;id&gt; - beli credit\n\
@@ -210,8 +234,7 @@ pub fn help(admin: bool) -> View {
              /packagedisable &lt;id&gt;\n\
              /grant &lt;tg_id&gt; &lt;jumlah&gt;\n\
              /proxy &lt;id_akun&gt; &lt;url&gt;\n\
-             /proxyclear &lt;id_akun&gt;\n\
-             /warnow &lt;label&gt; - uji war sekarang\n",
+             /proxyclear &lt;id_akun&gt;\n",
         );
     }
     View::new(text, vec![back_to_main()])
