@@ -1,0 +1,12 @@
+# Salin ke deploy/termux/cloudflared.yml (gitignored), lalu isi tunnel UUID
+# dan path credentials Anda. Buat tunnel sekali dengan:
+#   cloudflared tunnel create miwar-dev
+#   cloudflared tunnel route dns <uuid-atau-nama> mi.mockara.my.id
+
+tunnel: <TUNNEL_UUID>
+credentials-file: /path/ke/.cloudflared/<TUNNEL_UUID>.json
+
+ingress:
+  - hostname: mi.mockara.my.id
+    service: http://127.0.0.1:8081
+  - service: http_status:404

@@ -1,0 +1,58 @@
+# Deploy development di Termux
+
+Bot dan webhook berjalan di HP Termux; `cloudflared` mengekspos webhook ke
+`https://mi.mockara.my.id` lewat tunnel `mockara-vps`.
+
+## Prasyarat
+
+```bash
+pkg install rust cloudflared openssl
+termux-wake-lock
+```
+
+- Token bot dari BotFather.
+- Akun Midtrans sandbox (server key sandbox).
+
+## Tunnel (sekali saja)
+
+Hostname `mi.mockara.my.id` sudah diarahkan ke tunnel `mockara-vps`:
+
+```bash
+cloudflared tunnel route dns 9a03527a-bc97-4521-b8f6-9cd7282eba78 mi.mockara.my.id
+```
+
+Konfigurasi tunnel ada di `deploy/termux/cloudflared.yml` (gitignored), dibuat
+dari `cloudflared.yml.example`. Jangan mengubah `~/.cloudflared/config.yml`
+milik tunnel `mockara-backend` yang dipakai layanan Mockara.
+
+## Menjalankan
+
+```bash
+cp deploy/termux/env.example deploy/termux/dev.env
+# isi TELOXIDE_TOKEN, MIDTRANS_SERVER_KEY, dan:
+#   MIWAR_SESSION_KEY=$(openssl rand -base64 32)
+
+bash deploy/termux/dev.sh
+```
+
+Skrip menjalankan tunnel lalu `cargo run -p miwar`. Ctrl-C menghentikan
+keduanya.
+
+Set **Payment Notification URL** di dashboard Midtrans ke:
+
+```
+https://mi.mockara.my.id/v1/paymentNotification
+```
+
+Uji pembayaran dengan simulator QRIS sandbox:
+`https://simulator.sandbox.midtrans.com/v2/qris/index`.
+
+## Catatan
+
+- Jalankan tunnel ini hanya di satu host. Bila tunnel yang sama juga berjalan di
+  VPS, request bisa diarahkan ke origin yang salah.
+- Jika ganti `webhook_bind` di config TOML, ubah juga `service` di
+  `cloudflared.yml`.
+- Data development tersimpan di `./data` (SQLite dan file sesi).
+- Resolver lokal bisa masih men-cache NXDOMAIN setelah DNS dibuat; tunggu atau
+  uji dengan `curl --resolve mi.mockara.my.id:443:<ip-cloudflare>`.

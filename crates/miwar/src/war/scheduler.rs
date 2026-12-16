@@ -1,0 +1,72 @@
+//! Penjadwalan war: tahan credit, catat run, lalu spawn task sampai 00:00 GMT+8.
+
+use std::sync::Arc;
+
+use anyhow::{Result, bail};
+use miwar_core::credit::WarStatus;
+use miwar_core::time::{next_midnight_gmt8, war_date_gmt8};
+use teloxide::prelude::*;
+
+use crate::state::AppState;
+use crate::store::accounts::Account;
+use crate::war::runner;
+
+/// Jadwalkan war untuk satu akun.
+///
+/// Mengembalikan `(run_id, tengah malam GMT+8)`. Task berjalan di background
+/// dan mengirim hasil ke `chat_id`.
+pub async fn schedule(
+    bot: Bot,
+    chat_id: ChatId,
+    state: Arc<AppState>,
+    account: Account,
+    user_id: i64,
+) -> Result<(i64, i64)> {
+    let midnight_ms = next_midnight_gmt8(crate::store::now_ms());
+    let war_date = war_date_gmt8(midnight_ms);
+
+    if let Some(existing) = state.db.war_run(account.id, &war_date).await? {
+        if existing.status != WarStatus::Scheduled.as_str() {
+            bail!(
+                "Akun ini sudah dijadwalkan/diproses untuk {war_date} (status {}).",
+                existing.status
+            );
+        }
+    }
+
+    let credits = i64::from(state.config.limits.credits_per_account_per_war);
+    let run_id = state
+        .db
+        .upsert_war_run(account.id, &war_date, account.send_offset_ms, credits)
+        .await?;
+
+    let hold_key = format!("war:{}:{war_date}:hold", account.id);
+    state.db.reserve(user_id, credits, &hold_key).await?;
+    state
+        .db
+        .transition_war_run(run_id, WarStatus::Scheduled, WarStatus::Reserved)
+        .await?;
+
+    let task_state = Arc::clone(&state);
+    let task_account = account.clone();
+    let task_date = war_date.clone();
+    tokio::spawn(async move {
+        let text = match runner::execute(
+            &task_state,
+            &task_account,
+            user_id,
+            run_id,
+            midnight_ms,
+            &task_date,
+            credits,
+        )
+        .await
+        {
+            Ok(outcome) => outcome.render(),
+            Err(error) => format!("War akun '{}' gagal: {error:#}", task_account.label),
+        };
+        let _ = bot.send_message(chat_id, text).await;
+    });
+
+    Ok((run_id, midnight_ms))
+}

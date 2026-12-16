@@ -1,0 +1,11 @@
+[package]
+name = "miwar-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Domain murni war Mi Unlock: offset adaptif, status war, dan aturan credit"
+
+[lints]
+workspace = true

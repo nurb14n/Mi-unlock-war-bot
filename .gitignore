@@ -1,0 +1,6 @@
+/target
+/dist
+/data
+*.env
+miwar.toml
+deploy/termux/cloudflared.yml

@@ -1,0 +1,23 @@
+[Unit]
+Description=miwar - bot war Mi Unlock
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=miwar
+Group=miwar
+WorkingDirectory=/opt/miwar
+EnvironmentFile=/etc/miwar/miwar.env
+ExecStart=/usr/local/bin/miwar
+Restart=on-failure
+RestartSec=5
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/miwar
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,603 @@
+//! Handler perintah. Logika berat ada di `miwar-core` dan `store`.
+
+use std::sync::Arc;
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use migate::{LoginBundle, SessionCipher};
+use miwar_core::time::format_gmt8;
+use teloxide::prelude::*;
+use teloxide::types::InputFile;
+use teloxide::utils::command::BotCommands;
+
+use crate::bot::Command;
+use crate::payments::midtrans::{ChargeInput, new_order_id};
+use crate::state::AppState;
+use crate::store::StoreError;
+
+type HandlerResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
+
+const SESSION_PREFIX: &str = "MISESSION:";
+
+fn sender_id(msg: &Message) -> Option<i64> {
+    msg.from
+        .as_ref()
+        .and_then(|from| i64::try_from(from.id.0).ok())
+}
+
+fn authorize(state: &AppState, tg_id: i64) -> bool {
+    state.config.security.admin_user_ids.contains(&tg_id)
+        || state.config.security.allowed_user_ids.contains(&tg_id)
+}
+
+fn is_admin(state: &AppState, tg_id: i64) -> bool {
+    state.config.security.admin_user_ids.contains(&tg_id)
+}
+
+async fn upsert_user(state: &AppState, msg: &Message, tg_id: i64) -> Result<i64, sqlx::Error> {
+    let username = msg
+        .from
+        .as_ref()
+        .and_then(|from| from.username.as_deref())
+        .unwrap_or("");
+    state.db.upsert_user(tg_id, username).await
+}
+
+pub async fn handle_command(
+    bot: Bot,
+    msg: Message,
+    cmd: Command,
+    state: Arc<AppState>,
+) -> HandlerResult {
+    if !msg.chat.is_private() {
+        bot.send_message(msg.chat.id, "Gunakan bot ini di chat pribadi.")
+            .await?;
+        return Ok(());
+    }
+    let Some(tg_id) = sender_id(&msg) else {
+        bot.send_message(msg.chat.id, "Pengirim tidak dikenali.")
+            .await?;
+        return Ok(());
+    };
+    if !authorize(&state, tg_id) {
+        bot.send_message(msg.chat.id, "Akses ditolak.").await?;
+        return Ok(());
+    }
+
+    let user_id = upsert_user(&state, &msg, tg_id).await?;
+
+    match cmd {
+        Command::Start => {
+            let accounts = state.db.count_accounts(user_id).await?;
+            let credits = state.db.balance(user_id).await?;
+            bot.send_message(
+                msg.chat.id,
+                format!(
+                    "Halo! Akun Xiaomi: {accounts}, credit: {credits}.\n\n{}",
+                    Command::descriptions()
+                ),
+            )
+            .await?;
+        }
+        Command::Help => {
+            bot.send_message(msg.chat.id, Command::descriptions().to_string())
+                .await?;
+        }
+        Command::Accounts => {
+            let accounts = state.db.list_accounts(user_id).await?;
+            let text = if accounts.is_empty() {
+                "Belum ada akun. Tambahkan dengan /add <label>.".to_string()
+            } else {
+                accounts
+                    .iter()
+                    .map(|account| {
+                        let proxy = if account.proxy_url.is_empty() {
+                            ""
+                        } else {
+                            ", proxy"
+                        };
+                        format!(
+                            "#{} {} - offset {} ms, {}{}",
+                            account.id,
+                            account.label,
+                            account.send_offset_ms,
+                            if account.enabled { "aktif" } else { "nonaktif" },
+                            proxy
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
+            bot.send_message(msg.chat.id, text).await?;
+        }
+        Command::War(label) => {
+            let active = state.db.count_active_war_runs(user_id).await?;
+            if active >= i64::from(state.config.limits.max_concurrent_wars) {
+                bot.send_message(
+                    msg.chat.id,
+                    "Batas war aktif tercapai; tunggu war lain selesai.",
+                )
+                .await?;
+            } else if let Some(account) = state.db.account_by_label(user_id, label.trim()).await? {
+                match crate::war::scheduler::schedule(
+                    bot.clone(),
+                    msg.chat.id,
+                    Arc::clone(&state),
+                    account,
+                    user_id,
+                )
+                .await
+                {
+                    Ok((_, midnight_ms)) => {
+                        bot.send_message(
+                            msg.chat.id,
+                            format!("War dijadwalkan pada {}.", format_gmt8(midnight_ms)),
+                        )
+                        .await?;
+                    }
+                    Err(error) => {
+                        bot.send_message(msg.chat.id, format!("Gagal menjadwalkan war: {error}"))
+                            .await?;
+                    }
+                }
+            } else {
+                bot.send_message(msg.chat.id, "Akun tidak ditemukan.")
+                    .await?;
+            }
+        }
+        Command::Add(label) => {
+            let label = label.trim();
+            if label.is_empty() || label.chars().count() > 32 {
+                bot.send_message(msg.chat.id, "Label harus 1-32 karakter.")
+                    .await?;
+            } else if state.db.count_accounts(user_id).await?
+                >= i64::from(state.config.limits.max_accounts_per_user)
+            {
+                bot.send_message(msg.chat.id, "Batas jumlah akun tercapai.")
+                    .await?;
+            } else {
+                match state.db.add_account(user_id, label).await {
+                    Ok(_) => {
+                        bot.send_message(
+                            msg.chat.id,
+                            format!(
+                                "Akun '{label}' ditambahkan. Login lewat APK, lalu kirim sesinya dengan /pair."
+                            ),
+                        )
+                        .await?;
+                    }
+                    Err(StoreError::DuplicateLabel) => {
+                        bot.send_message(msg.chat.id, "Label sudah dipakai.")
+                            .await?;
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            }
+        }
+        Command::Remove(label) => {
+            let label = label.trim();
+            if state.db.remove_account(user_id, label).await? {
+                bot.send_message(msg.chat.id, format!("Akun '{label}' dihapus."))
+                    .await?;
+            } else {
+                bot.send_message(msg.chat.id, "Akun tidak ditemukan.")
+                    .await?;
+            }
+        }
+        Command::Credits => {
+            let credits = state.db.balance(user_id).await?;
+            bot.send_message(msg.chat.id, format!("Saldo credit: {credits}"))
+                .await?;
+        }
+        Command::Buy(arg) => {
+            handle_buy(&bot, &msg, &state, user_id, tg_id, arg.trim()).await?;
+        }
+        Command::MyOrders => {
+            let payments = state.db.recent_payments(user_id, 10).await?;
+            let text = if payments.is_empty() {
+                "Belum ada pembayaran.".to_string()
+            } else {
+                payments
+                    .iter()
+                    .map(|payment| {
+                        format!(
+                            "#{} {} credit - Rp{} - {} ({})",
+                            payment.id,
+                            payment.credits,
+                            payment.amount_idr,
+                            payment.status,
+                            payment.provider_order_id
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
+            bot.send_message(msg.chat.id, text).await?;
+        }
+        Command::Packages => {
+            if !is_admin(&state, tg_id) {
+                bot.send_message(msg.chat.id, "Hanya admin.").await?;
+            } else {
+                let packages = state.db.list_all_packages().await?;
+                let text = if packages.is_empty() {
+                    "Belum ada paket.".to_string()
+                } else {
+                    packages
+                        .iter()
+                        .map(|package| {
+                            format!(
+                                "#{} {} - {} credit - Rp{} - {}",
+                                package.id,
+                                package.name,
+                                package.credits,
+                                package.price_idr,
+                                if package.active { "aktif" } else { "nonaktif" }
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                };
+                bot.send_message(msg.chat.id, text).await?;
+            }
+        }
+        Command::PackageAdd {
+            name,
+            credits,
+            price_idr,
+        } => {
+            if !is_admin(&state, tg_id) {
+                bot.send_message(msg.chat.id, "Hanya admin.").await?;
+            } else if name.trim().is_empty() || name.chars().count() > 32 {
+                bot.send_message(msg.chat.id, "Nama paket harus 1-32 karakter.")
+                    .await?;
+            } else {
+                match state
+                    .db
+                    .add_credit_package(name.trim(), credits, price_idr)
+                    .await
+                {
+                    Ok(id) => {
+                        bot.send_message(msg.chat.id, format!("Paket #{id} ditambahkan."))
+                            .await?;
+                    }
+                    Err(StoreError::InvalidAmount) => {
+                        bot.send_message(msg.chat.id, "Credit dan harga harus lebih dari 0.")
+                            .await?;
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            }
+        }
+        Command::PackageDisable(id) => {
+            if !is_admin(&state, tg_id) {
+                bot.send_message(msg.chat.id, "Hanya admin.").await?;
+            } else if state.db.set_package_active(id, false).await? {
+                bot.send_message(msg.chat.id, format!("Paket #{id} dinonaktifkan."))
+                    .await?;
+            } else {
+                bot.send_message(msg.chat.id, "Paket tidak ditemukan.")
+                    .await?;
+            }
+        }
+        Command::Pair => {
+            let (_, code) = state.pairings.create(tg_id);
+            bot.send_message(
+                msg.chat.id,
+                format!(
+                    "Kode pairing (berlaku 10 menit):\n{code}\n\n\
+                     Masukkan kode ini di APK MiWar Login, login akun Mi, lalu kirim sesinya ke bot ini."
+                ),
+            )
+            .await?;
+        }
+        Command::Proxy { id, url } => {
+            if !is_admin(&state, tg_id) {
+                bot.send_message(msg.chat.id, "Hanya admin yang bisa mengatur proxy.")
+                    .await?;
+            } else if let Some(account) = state.db.account_by_id(id).await? {
+                match crate::http::build_client(Some(url.trim())) {
+                    Ok(_) => {
+                        state.db.set_account_proxy(id, url.trim()).await?;
+                        bot.send_message(
+                            msg.chat.id,
+                            format!(
+                                "Proxy akun #{} ({}) diset ke {}.",
+                                account.id,
+                                account.label,
+                                crate::http::mask_proxy(url.trim())
+                            ),
+                        )
+                        .await?;
+                    }
+                    Err(error) => {
+                        bot.send_message(msg.chat.id, format!("Proxy tidak valid: {error}"))
+                            .await?;
+                    }
+                }
+            } else {
+                bot.send_message(msg.chat.id, "Akun tidak ditemukan.")
+                    .await?;
+            }
+        }
+        Command::ProxyClear(id) => {
+            if !is_admin(&state, tg_id) {
+                bot.send_message(msg.chat.id, "Hanya admin yang bisa mengatur proxy.")
+                    .await?;
+            } else if let Some(account) = state.db.account_by_id(id).await? {
+                state.db.set_account_proxy(id, "").await?;
+                bot.send_message(
+                    msg.chat.id,
+                    format!("Proxy akun #{} ({}) dihapus.", account.id, account.label),
+                )
+                .await?;
+            } else {
+                bot.send_message(msg.chat.id, "Akun tidak ditemukan.")
+                    .await?;
+            }
+        }
+        Command::Grant { tg_id, credits } => {
+            if !is_admin(&state, tg_id) {
+                bot.send_message(msg.chat.id, "Hanya admin yang bisa memakai /grant.")
+                    .await?;
+            } else if credits <= 0 {
+                bot.send_message(msg.chat.id, "Jumlah credit harus lebih dari 0.")
+                    .await?;
+            } else {
+                let target = state.db.upsert_user(tg_id, "").await?;
+                let key = format!("admin-grant:{}:{}:{tg_id}", msg.chat.id, msg.id);
+                state
+                    .db
+                    .grant(
+                        target,
+                        credits,
+                        "admin_grant",
+                        &format!("admin:{tg_id}"),
+                        &key,
+                    )
+                    .await?;
+                let balance = state.db.balance(target).await?;
+                bot.send_message(
+                    msg.chat.id,
+                    format!("{credits} credit dikirim ke {tg_id}. Saldo target: {balance}"),
+                )
+                .await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn handle_buy(
+    bot: &Bot,
+    msg: &Message,
+    state: &AppState,
+    user_id: i64,
+    tg_id: i64,
+    arg: &str,
+) -> HandlerResult {
+    if arg.is_empty() {
+        let packages = state.db.list_active_packages().await?;
+        let text = if packages.is_empty() {
+            "Belum ada paket credit.".to_string()
+        } else {
+            packages
+                .iter()
+                .map(|package| {
+                    format!(
+                        "#{} {} - {} credit - Rp{}",
+                        package.id, package.name, package.credits, package.price_idr
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        bot.send_message(msg.chat.id, format!("{text}\n\nBeli dengan /buy <id>"))
+            .await?;
+        return Ok(());
+    }
+
+    let Ok(package_id) = arg.parse::<i64>() else {
+        bot.send_message(msg.chat.id, "ID paket tidak valid.")
+            .await?;
+        return Ok(());
+    };
+    let Some(package) = state.db.package_by_id(package_id).await? else {
+        bot.send_message(msg.chat.id, "Paket tidak ditemukan.")
+            .await?;
+        return Ok(());
+    };
+    if !package.active {
+        bot.send_message(msg.chat.id, "Paket sudah tidak aktif.")
+            .await?;
+        return Ok(());
+    }
+    if state.db.pending_payment_for_user(user_id).await?.is_some() {
+        bot.send_message(
+            msg.chat.id,
+            "Masih ada pembayaran pending. Selesaikan dulu atau tunggu kedaluwarsa.",
+        )
+        .await?;
+        return Ok(());
+    }
+
+    let order_id = new_order_id(tg_id);
+    let expires_at_ms =
+        crate::store::now_ms() + i64::from(state.config.payments.expiry_minutes) * 60_000;
+    let payment_id = state
+        .db
+        .create_payment(user_id, &package, &order_id, expires_at_ms)
+        .await?;
+
+    let charge = state
+        .midtrans
+        .charge(&ChargeInput {
+            order_id: order_id.clone(),
+            amount_idr: package.price_idr,
+            item_name: format!("{} credit", package.credits),
+            customer_name: msg
+                .from
+                .as_ref()
+                .and_then(|user| user.username.clone())
+                .unwrap_or_else(|| "User".to_string()),
+            expiry_minutes: state.config.payments.expiry_minutes,
+        })
+        .await;
+
+    match charge {
+        Ok(charge) => {
+            state
+                .db
+                .set_payment_charge(payment_id, &charge.transaction_id, &charge.qr_url)
+                .await?;
+            let caption = format!(
+                "QRIS {} credit - Rp{}\nOrder: {}\nBerlaku {} menit. Credit masuk otomatis setelah pembayaran.",
+                package.credits, package.price_idr, order_id, state.config.payments.expiry_minutes
+            );
+            match state.midtrans.fetch_qr(&charge.qr_url).await {
+                Ok(bytes) => {
+                    bot.send_photo(msg.chat.id, InputFile::memory(bytes).file_name("qris.png"))
+                        .caption(caption)
+                        .await?;
+                }
+                Err(_) => {
+                    bot.send_message(msg.chat.id, format!("{caption}\nQR: {}", charge.qr_url))
+                        .await?;
+                }
+            }
+        }
+        Err(error) => {
+            state.db.set_payment_failed(payment_id).await?;
+            let _ = state.midtrans.cancel(&order_id).await;
+            bot.send_message(msg.chat.id, format!("Gagal membuat QRIS: {error}"))
+                .await?;
+        }
+    }
+    Ok(())
+}
+
+pub async fn handle_plain(bot: Bot, msg: Message, state: Arc<AppState>) -> HandlerResult {
+    if !msg.chat.is_private() {
+        return Ok(());
+    }
+    let Some(text) = msg.text() else {
+        return Ok(());
+    };
+
+    if let Some((pair_id, payload)) = parse_session_upload(text) {
+        handle_session_upload(&bot, &msg, &state, pair_id, payload).await?;
+    } else {
+        bot.send_message(msg.chat.id, "Gunakan /help untuk daftar perintah.")
+            .await?;
+    }
+    Ok(())
+}
+
+fn parse_session_upload(text: &str) -> Option<(&str, &str)> {
+    let rest = text.strip_prefix(SESSION_PREFIX)?;
+    let (pair_id, payload) = rest.split_once(':')?;
+    if pair_id.is_empty() || payload.is_empty() {
+        return None;
+    }
+    Some((pair_id, payload))
+}
+
+async fn handle_session_upload(
+    bot: &Bot,
+    msg: &Message,
+    state: &AppState,
+    pair_id: &str,
+    payload: &str,
+) -> HandlerResult {
+    let Some(tg_id) = sender_id(msg) else {
+        bot.send_message(msg.chat.id, "Pengirim tidak dikenali.")
+            .await?;
+        return Ok(());
+    };
+    if !authorize(state, tg_id) {
+        bot.send_message(msg.chat.id, "Akses ditolak.").await?;
+        return Ok(());
+    }
+
+    let Some(key) = state.pairings.lookup(pair_id, tg_id) else {
+        bot.send_message(
+            msg.chat.id,
+            "Kode pairing tidak valid atau kedaluwarsa. Jalankan /pair lagi.",
+        )
+        .await?;
+        return Ok(());
+    };
+
+    let Ok(bytes) = STANDARD.decode(payload) else {
+        bot.send_message(msg.chat.id, "Payload sesi bukan base64 valid.")
+            .await?;
+        return Ok(());
+    };
+    let Ok(bundle) = SessionCipher::new(&key).decrypt::<LoginBundle>(&bytes) else {
+        bot.send_message(
+            msg.chat.id,
+            "Gagal mendekripsi sesi. Pastikan kode pairing yang dimasukkan benar.",
+        )
+        .await?;
+        return Ok(());
+    };
+    let session = bundle.session.clone();
+
+    let user_id = upsert_user(state, msg, tg_id).await?;
+    let Some(account) = state
+        .db
+        .account_by_xiaomi_user_id(user_id, &session.user_id)
+        .await?
+    else {
+        bot.send_message(
+            msg.chat.id,
+            format!(
+                "Belum ada akun dengan Xiaomi user ID {}. Tambahkan dulu dengan /add <label>, \
+                 lalu kirim ulang sesi (kode pairing masih berlaku).",
+                session.user_id
+            ),
+        )
+        .await?;
+        return Ok(());
+    };
+
+    state.sessions.save(&account.id.to_string(), &session)?;
+    let mut service_note = " Service token tidak ada; login ulang lewat APK saat diperlukan.";
+    if let Some(token) = bundle.service_token() {
+        state
+            .sessions
+            .save_service_token(&account.id.to_string(), &token)?;
+        service_note = " Service token disimpan.";
+    }
+    state
+        .db
+        .set_account_identity(account.id, &session.user_id, &session.device_id)
+        .await?;
+    state.pairings.remove(pair_id);
+
+    bot.send_message(
+        msg.chat.id,
+        format!(
+            "Sesi akun '{}' berhasil disimpan.{service_note}",
+            account.label
+        ),
+    )
+    .await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_session_upload() {
+        assert_eq!(
+            parse_session_upload("MISESSION:ABC123:AAAA"),
+            Some(("ABC123", "AAAA"))
+        );
+        assert_eq!(parse_session_upload("MISESSION:ABC123:"), None);
+        assert_eq!(parse_session_upload("MISESSION::AAAA"), None);
+        assert_eq!(parse_session_upload("halo"), None);
+        assert_eq!(parse_session_upload("MISESSION:ABC123"), None);
+    }
+}
