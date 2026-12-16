@@ -1,5 +1,10 @@
 # Deploy development di Termux
 
+> Catatan: di production `mi.mockara.my.id` sekarang dilayani tunnel
+> `mockara-backend` di VPS (satu tunnel untuk Mockara dan miwar). Setup di
+> dokumen ini hanya untuk development dan memerlukan DNS diarahkan kembali ke
+> tunnel `mockara-vps`.
+
 Bot dan webhook berjalan di HP Termux; `cloudflared` mengekspos webhook ke
 `https://mi.mockara.my.id` lewat tunnel `mockara-vps`.
 
