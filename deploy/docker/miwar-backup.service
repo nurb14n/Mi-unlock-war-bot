@@ -1,0 +1,10 @@
+[Unit]
+Description=Backup volume miwar (SQLite + sesi)
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/miwar/deploy/docker/backup.sh
+Nice=10
+IOSchedulingClass=idle

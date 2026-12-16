@@ -22,6 +22,16 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    # Bot ini ringan (±3 MB); batas mencegah runaway menekan layanan Mockara.
+    mem_limit: 256m
+    memswap_limit: 256m
+    cpus: 1.0
+    pids_limit: 128
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
 volumes:
   miwar-data:

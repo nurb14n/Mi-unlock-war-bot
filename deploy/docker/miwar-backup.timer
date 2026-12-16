@@ -1,0 +1,10 @@
+[Unit]
+Description=Backup harian miwar (02:45 WIB)
+
+[Timer]
+OnCalendar=*-*-* 02:45:00
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target
