@@ -202,25 +202,7 @@ pub async fn handle_command(
         }
         Command::MyOrders => {
             let payments = state.db.recent_payments(user_id, 10).await?;
-            let text = if payments.is_empty() {
-                "Belum ada pembayaran.".to_string()
-            } else {
-                payments
-                    .iter()
-                    .map(|payment| {
-                        format!(
-                            "#{} {} credit - Rp{} - {} ({})",
-                            payment.id,
-                            payment.credits,
-                            payment.amount_idr,
-                            payment.status,
-                            payment.provider_order_id
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            };
-            bot.send_message(msg.chat.id, text).await?;
+            send_view(&bot, msg.chat.id, views::orders(&payments)).await?;
         }
         Command::Packages => {
             if !is_admin(&state, tg_id) {
@@ -428,10 +410,12 @@ async fn handle_buy(
                 Ok(bytes) => {
                     bot.send_photo(chat_id, InputFile::memory(bytes).file_name("qris.png"))
                         .caption(caption)
+                        .reply_markup(views::qr_markup())
                         .await?;
                 }
                 Err(_) => {
                     bot.send_message(chat_id, format!("{caption}\nQR: {}", charge.qr_url))
+                        .reply_markup(views::qr_markup())
                         .await?;
                 }
             }

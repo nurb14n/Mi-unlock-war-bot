@@ -6,6 +6,7 @@ use anyhow::{Result, bail};
 use miwar_core::credit::WarStatus;
 use miwar_core::time::{next_midnight_gmt8, war_date_gmt8};
 use teloxide::prelude::*;
+use teloxide::types::ParseMode;
 
 use crate::state::AppState;
 use crate::store::accounts::Account;
@@ -77,7 +78,7 @@ async fn schedule_at(
     let task_account = account.clone();
     let task_date = war_date.to_string();
     tokio::spawn(async move {
-        let text = match runner::execute(
+        let view = match runner::execute(
             &task_state,
             &task_account,
             user_id,
@@ -88,10 +89,24 @@ async fn schedule_at(
         )
         .await
         {
-            Ok(outcome) => outcome.render(),
-            Err(error) => format!("War akun '{}' gagal: {error:#}", task_account.label),
+            Ok(outcome) => crate::bot::views::war_result(
+                &outcome.label,
+                outcome.status == WarStatus::Success,
+                &outcome.message,
+                &outcome.details(),
+            ),
+            Err(error) => crate::bot::views::war_result(
+                &task_account.label,
+                false,
+                &format!("Gagal: {error:#}"),
+                &[],
+            ),
         };
-        let _ = bot.send_message(chat_id, text).await;
+        let _ = bot
+            .send_message(chat_id, view.text)
+            .parse_mode(ParseMode::Html)
+            .reply_markup(view.markup)
+            .await;
     });
 
     Ok(run_id)

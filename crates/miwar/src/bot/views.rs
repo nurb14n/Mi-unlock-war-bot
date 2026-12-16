@@ -6,7 +6,7 @@
 use teloxide::types::{CopyTextButton, InlineKeyboardButton, InlineKeyboardMarkup};
 
 use crate::store::accounts::Account;
-use crate::store::payments::CreditPackage;
+use crate::store::payments::{CreditPackage, Payment};
 
 #[derive(Debug, Clone)]
 pub struct View {
@@ -262,6 +262,70 @@ pub fn notice(text: impl Into<String>) -> View {
     View::new(text, vec![back_to_main()])
 }
 
+/// Tombol yang menempel pada foto QRIS.
+#[must_use]
+pub fn qr_markup() -> InlineKeyboardMarkup {
+    InlineKeyboardMarkup::new(vec![vec![
+        button("💳 Credit", "menu:credits"),
+        button("🏠 Menu", "menu:main"),
+    ]])
+}
+
+/// Kartu hasil war yang dikirim scheduler.
+pub fn war_result(label: &str, success: bool, message: &str, details: &[String]) -> View {
+    let icon = if success { "✅" } else { "❌" };
+    let mut text = format!(
+        "{icon} <b>War akun '{}'</b>\n{}",
+        escape_html(label),
+        escape_html(message)
+    );
+    for line in details {
+        text.push_str("\n<i>");
+        text.push_str(&escape_html(line));
+        text.push_str("</i>");
+    }
+    View::new(
+        text,
+        vec![vec![
+            button("👤 Akun", "menu:accounts"),
+            button("🏠 Menu", "menu:main"),
+        ]],
+    )
+}
+
+#[must_use]
+pub fn payment_status_label(status: &str) -> &'static str {
+    match status {
+        "pending" => "⏳ menunggu",
+        "paid" => "✅ lunas",
+        "expired" => "⌛ kedaluwarsa",
+        "failed" => "❌ gagal",
+        "refunded" => "↩️ refund",
+        _ => "•",
+    }
+}
+
+pub fn orders(payments: &[Payment]) -> View {
+    let mut text = String::from("<b>Riwayat Pembayaran</b>");
+    if payments.is_empty() {
+        text.push_str("\n\nBelum ada pembayaran.");
+    }
+    for payment in payments {
+        text.push_str(&format!(
+            "\n\n#{} <b>{} credit</b> · {}\n{} · <code>{}</code>",
+            payment.id,
+            payment.credits,
+            format_rupiah(payment.amount_idr),
+            payment_status_label(&payment.status),
+            escape_html(&payment.provider_order_id)
+        ));
+    }
+    View::new(
+        text,
+        vec![vec![button("🛒 Beli Credit", "menu:buy")], back_to_main()],
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -278,6 +342,27 @@ mod tests {
         assert_eq!(format_rupiah(1_000), "Rp1.000");
         assert_eq!(format_rupiah(1_234_567), "Rp1.234.567");
         assert_eq!(format_rupiah(-5_000), "Rp-5.000");
+    }
+
+    #[test]
+    fn orders_view_labels_status_and_amount() {
+        let payment = crate::store::payments::Payment {
+            id: 1,
+            tg_user_id: 1,
+            package_id: 1,
+            credits: 10,
+            amount_idr: 10_000,
+            provider_order_id: "MIW-1".to_string(),
+            transaction_id: None,
+            qr_url: None,
+            status: "paid".to_string(),
+            expires_at_ms: 0,
+            paid_at_ms: None,
+        };
+        let view = orders(&[payment]);
+        assert!(view.text.contains("✅ lunas"));
+        assert!(view.text.contains("Rp10.000"));
+        assert!(view.text.contains("MIW-1"));
     }
 
     #[test]

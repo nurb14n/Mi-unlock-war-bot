@@ -10,6 +10,7 @@ use teloxide::utils::command::BotCommands;
 #[command(rename_rule = "lowercase", description = "Perintah yang tersedia:")]
 pub enum Command {
     /// Mulai bot dan tampilkan ringkasan.
+    #[command(aliases = ["menu"])]
     Start,
     /// Daftar akun Xiaomi Anda.
     Accounts,

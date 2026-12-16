@@ -2,18 +2,24 @@
 
 mod commands;
 mod handlers;
-mod views;
+pub(crate) mod views;
 
 pub use commands::Command;
 
 use std::sync::Arc;
 
 use teloxide::prelude::*;
+use teloxide::utils::command::BotCommands;
 
 use crate::state::AppState;
 
 /// Jalankan dispatcher sampai Ctrl-C.
 pub async fn run(bot: Bot, state: Arc<AppState>) {
+    // Daftarkan daftar perintah agar muncul di menu "/" Telegram.
+    if let Err(error) = bot.set_my_commands(Command::bot_commands()).await {
+        tracing::warn!("gagal mendaftarkan perintah Telegram: {error}");
+    }
+
     let handler = dptree::entry()
         .branch(
             Update::filter_message()

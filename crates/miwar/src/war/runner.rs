@@ -49,16 +49,14 @@ impl WarOutcome {
         }
     }
 
+    /// Baris detail untuk kartu hasil war.
     #[must_use]
-    pub fn render(&self) -> String {
-        let mut lines = vec![
-            format!("War akun '{}': {}", self.label, self.message),
-            format!(
-                "Status: {} | offset: {} ms",
-                self.status.as_str(),
-                self.offset_ms
-            ),
-        ];
+    pub fn details(&self) -> Vec<String> {
+        let mut lines = vec![format!(
+            "Status: {} | offset: {} ms",
+            self.status.as_str(),
+            self.offset_ms
+        )];
         if let Some(sent) = self.sent_at_ms {
             lines.push(format!("Kirim: {}", format_gmt8(sent)));
         }
@@ -69,7 +67,7 @@ impl WarOutcome {
             // Skala `ts` tidak konsisten antar respons; simpan apa adanya.
             lines.push(format!("Server ts: {ts}"));
         }
-        lines.join("\n")
+        lines
     }
 }
 
