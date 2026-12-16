@@ -1,0 +1,45 @@
+# Deploy Docker (VPS yang sama dengan Mockara)
+
+Container hanya memakai port loopback `127.0.0.1:8081` dan volume bernama,
+jadi tidak bentrok dengan layanan Mockara.
+
+## Persiapan
+
+```bash
+cd deploy/docker
+cp miwar.env.example miwar.env
+chmod 600 miwar.env
+# isi TELOXIDE_TOKEN, MIWAR_SESSION_KEY, MIDTRANS_SERVER_KEY
+# edit config.toml: allowed_user_ids, admin_user_ids
+```
+
+## Build dan jalankan
+
+```bash
+docker compose -f deploy/docker/compose.yml up -d --build
+docker compose -f deploy/docker/compose.yml logs -f
+```
+
+Build image membutuhkan ±2 GB RAM (kompilasi Rust). Jika VPS terbatas,
+build di mesin lain lalu push ke registry dan ganti `build:` dengan `image:`.
+
+## Webhook Midtrans
+
+Container mendengarkan `0.0.0.0:8081` di dalam, dipetakan ke
+`127.0.0.1:8081` di host. Arahkan hostname webhook (mis.
+`mi.mockara.my.id`) ke port itu lewat reverse proxy/tunnel yang sudah ada di
+VPS, lalu set Payment Notification URL Midtrans ke:
+
+```
+https://<hostname>/v1/paymentNotification
+```
+
+Health check tersedia di `GET /healthz`.
+
+## Operasional
+
+- Data (SQLite + sesi) ada di volume `miwar-data`; backup dengan
+  `docker run --rm -v miwar-data:/data -v "$PWD":/backup debian tar czf /backup/miwar-data.tgz /data`.
+- Update: `git pull && docker compose -f deploy/docker/compose.yml up -d --build`.
+- Satu container per database; jangan menjalankan dua instance dengan volume sama.
+- APK login tetap di HP; sesi diimpor lewat bot.

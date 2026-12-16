@@ -1,0 +1,27 @@
+services:
+  miwar:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    image: miwar:latest
+    container_name: miwar
+    restart: unless-stopped
+    init: true
+    env_file:
+      - ./miwar.env
+    volumes:
+      - miwar-data:/var/lib/miwar
+      - ./config.toml:/etc/miwar/miwar.toml:ro
+    ports:
+      # Hanya loopback; reverse proxy/tunnel di host yang meneruskan HTTPS.
+      - "127.0.0.1:8081:8081"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+volumes:
+  miwar-data:

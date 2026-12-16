@@ -8,7 +8,7 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
-use axum::routing::post;
+use axum::routing::{get, post};
 use serde_json::Value;
 use teloxide::prelude::*;
 use teloxide::types::ChatId;
@@ -28,6 +28,7 @@ struct WebhookState {
 /// Jalankan server webhook (biasanya di belakang Caddy/nginx).
 pub async fn serve(bind: &str, app: Arc<AppState>, bot: Bot) -> Result<()> {
     let router = Router::new()
+        .route("/healthz", get(|| async { "ok" }))
         .route("/v1/paymentNotification", post(notification))
         .with_state(WebhookState { app, bot });
 

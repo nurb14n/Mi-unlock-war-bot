@@ -1,0 +1,40 @@
+# Config untuk container. Nilai sama dengan deploy/config.example.toml,
+# kecuali data_dir dan webhook_bind yang disesuaikan dengan Docker.
+
+[limits]
+max_accounts_per_user     = 3
+max_accounts_per_instance = 3
+max_concurrent_wars       = 2
+credits_per_account_per_war = 1
+
+[war]
+stop_on_account_error = true
+max_post_attempts     = 3
+retry_delay_ms        = 500
+warmup_secs           = 10
+calibrate_before_secs = 60
+
+[timing]
+ntp_server          = "ntp1.aliyun.com"
+calibration_samples = 7
+safety_margin_ms    = 0
+fallback_offset_ms  = 0
+offset_min_ms       = -400
+offset_max_ms       = 100
+offset_step_ms      = 25
+
+[credits]
+refund_on_failure = true
+refund_on_unknown = "reconcile"
+
+[payments]
+provider       = "midtrans"
+expiry_minutes = 15
+webhook_bind   = "0.0.0.0:8081"
+
+[security]
+allowed_user_ids = []
+admin_user_ids   = []
+
+[storage]
+data_dir = "/var/lib/miwar"

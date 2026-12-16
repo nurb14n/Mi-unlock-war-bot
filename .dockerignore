@@ -1,0 +1,11 @@
+target
+data
+android-login
+miapply
+micommunity
+.git
+.gitignore
+*.env
+miwar.toml
+deploy/termux
+docs
