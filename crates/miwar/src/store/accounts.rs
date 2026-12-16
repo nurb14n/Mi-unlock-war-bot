@@ -136,6 +136,22 @@ impl Db {
         .await
     }
 
+    /// Seperti [`Self::account_by_id`] tetapi hanya milik user tersebut.
+    pub async fn account_by_id_for_user(
+        &self,
+        account_id: i64,
+        tg_user_id: i64,
+    ) -> Result<Option<Account>, sqlx::Error> {
+        sqlx::query_as::<_, Account>(
+            "SELECT id, label, xiaomi_user_id, device_id, send_offset_ms, enabled, proxy_url
+             FROM mi_accounts WHERE id = ? AND tg_user_id = ?",
+        )
+        .bind(account_id)
+        .bind(tg_user_id)
+        .fetch_optional(self.pool())
+        .await
+    }
+
     /// Set atau hapus (string kosong) proxy egress akun.
     pub async fn set_account_proxy(
         &self,

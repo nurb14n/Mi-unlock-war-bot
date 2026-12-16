@@ -7,10 +7,10 @@ use base64::engine::general_purpose::STANDARD;
 use migate::{LoginBundle, SessionCipher};
 use miwar_core::time::format_gmt8;
 use teloxide::prelude::*;
-use teloxide::types::InputFile;
-use teloxide::utils::command::BotCommands;
+use teloxide::types::{CallbackQuery, InputFile, ParseMode};
 
 use crate::bot::Command;
+use crate::bot::views::{self, View};
 use crate::payments::midtrans::{ChargeInput, new_order_id};
 use crate::state::AppState;
 use crate::store::StoreError;
@@ -43,6 +43,31 @@ async fn upsert_user(state: &AppState, msg: &Message, tg_id: i64) -> Result<i64,
     state.db.upsert_user(tg_id, username).await
 }
 
+async fn main_menu_view(state: &AppState, user_id: i64, admin: bool) -> Result<View, sqlx::Error> {
+    let accounts = state.db.count_accounts(user_id).await?;
+    let credits = state.db.balance(user_id).await?;
+    Ok(views::main_menu(accounts, credits, admin))
+}
+
+async fn send_view(bot: &Bot, chat_id: ChatId, view: View) -> HandlerResult {
+    bot.send_message(chat_id, view.text)
+        .parse_mode(ParseMode::Html)
+        .reply_markup(view.markup)
+        .await?;
+    Ok(())
+}
+
+async fn edit_view(bot: &Bot, query: &CallbackQuery, view: View) -> HandlerResult {
+    if let Some(message) = &query.message {
+        let _ = bot
+            .edit_message_text(message.chat().id, message.id(), view.text)
+            .parse_mode(ParseMode::Html)
+            .reply_markup(view.markup)
+            .await;
+    }
+    Ok(())
+}
+
 pub async fn handle_command(
     bot: Bot,
     msg: Message,
@@ -68,47 +93,15 @@ pub async fn handle_command(
 
     match cmd {
         Command::Start => {
-            let accounts = state.db.count_accounts(user_id).await?;
-            let credits = state.db.balance(user_id).await?;
-            bot.send_message(
-                msg.chat.id,
-                format!(
-                    "Halo! Akun Xiaomi: {accounts}, credit: {credits}.\n\n{}",
-                    Command::descriptions()
-                ),
-            )
-            .await?;
+            let view = main_menu_view(&state, user_id, is_admin(&state, tg_id)).await?;
+            send_view(&bot, msg.chat.id, view).await?;
         }
         Command::Help => {
-            bot.send_message(msg.chat.id, Command::descriptions().to_string())
-                .await?;
+            send_view(&bot, msg.chat.id, views::help(is_admin(&state, tg_id))).await?;
         }
         Command::Accounts => {
             let accounts = state.db.list_accounts(user_id).await?;
-            let text = if accounts.is_empty() {
-                "Belum ada akun. Tambahkan dengan /add <label>.".to_string()
-            } else {
-                accounts
-                    .iter()
-                    .map(|account| {
-                        let proxy = if account.proxy_url.is_empty() {
-                            ""
-                        } else {
-                            ", proxy"
-                        };
-                        format!(
-                            "#{} {} - offset {} ms, {}{}",
-                            account.id,
-                            account.label,
-                            account.send_offset_ms,
-                            if account.enabled { "aktif" } else { "nonaktif" },
-                            proxy
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            };
-            bot.send_message(msg.chat.id, text).await?;
+            send_view(&bot, msg.chat.id, views::accounts(&accounts)).await?;
         }
         Command::War(label) => {
             let active = state.db.count_active_war_runs(user_id).await?;
@@ -230,7 +223,9 @@ pub async fn handle_command(
         }
         Command::Remove(label) => {
             let label = label.trim();
-            if state.db.remove_account(user_id, label).await? {
+            if let Some(account) = state.db.account_by_label(user_id, label).await? {
+                state.db.remove_account(user_id, label).await?;
+                let _ = state.sessions.remove(&account.id.to_string());
                 bot.send_message(msg.chat.id, format!("Akun '{label}' dihapus."))
                     .await?;
             } else {
@@ -240,11 +235,24 @@ pub async fn handle_command(
         }
         Command::Credits => {
             let credits = state.db.balance(user_id).await?;
-            bot.send_message(msg.chat.id, format!("Saldo credit: {credits}"))
-                .await?;
+            send_view(&bot, msg.chat.id, views::credits(credits)).await?;
         }
         Command::Buy(arg) => {
-            handle_buy(&bot, &msg, &state, user_id, tg_id, arg.trim()).await?;
+            if arg.trim().is_empty() {
+                let packages = state.db.list_active_packages().await?;
+                send_view(&bot, msg.chat.id, views::buy(&packages)).await?;
+            } else {
+                handle_buy(
+                    &bot,
+                    msg.chat.id,
+                    msg.from.as_ref().and_then(|user| user.username.as_deref()),
+                    &state,
+                    user_id,
+                    tg_id,
+                    arg.trim(),
+                )
+                .await?;
+            }
         }
         Command::MyOrders => {
             let payments = state.db.recent_payments(user_id, 10).await?;
@@ -273,25 +281,7 @@ pub async fn handle_command(
                 bot.send_message(msg.chat.id, "Hanya admin.").await?;
             } else {
                 let packages = state.db.list_all_packages().await?;
-                let text = if packages.is_empty() {
-                    "Belum ada paket.".to_string()
-                } else {
-                    packages
-                        .iter()
-                        .map(|package| {
-                            format!(
-                                "#{} {} - {} credit - Rp{} - {}",
-                                package.id,
-                                package.name,
-                                package.credits,
-                                package.price_idr,
-                                if package.active { "aktif" } else { "nonaktif" }
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                };
-                bot.send_message(msg.chat.id, text).await?;
+                send_view(&bot, msg.chat.id, views::packages(&packages)).await?;
             }
         }
         Command::PackageAdd {
@@ -440,51 +430,29 @@ pub async fn handle_command(
 
 async fn handle_buy(
     bot: &Bot,
-    msg: &Message,
+    chat_id: ChatId,
+    username: Option<&str>,
     state: &AppState,
     user_id: i64,
     tg_id: i64,
     arg: &str,
 ) -> HandlerResult {
-    if arg.is_empty() {
-        let packages = state.db.list_active_packages().await?;
-        let text = if packages.is_empty() {
-            "Belum ada paket credit.".to_string()
-        } else {
-            packages
-                .iter()
-                .map(|package| {
-                    format!(
-                        "#{} {} - {} credit - Rp{}",
-                        package.id, package.name, package.credits, package.price_idr
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join("\n")
-        };
-        bot.send_message(msg.chat.id, format!("{text}\n\nBeli dengan /buy <id>"))
-            .await?;
-        return Ok(());
-    }
-
     let Ok(package_id) = arg.parse::<i64>() else {
-        bot.send_message(msg.chat.id, "ID paket tidak valid.")
-            .await?;
+        bot.send_message(chat_id, "ID paket tidak valid.").await?;
         return Ok(());
     };
     let Some(package) = state.db.package_by_id(package_id).await? else {
-        bot.send_message(msg.chat.id, "Paket tidak ditemukan.")
-            .await?;
+        bot.send_message(chat_id, "Paket tidak ditemukan.").await?;
         return Ok(());
     };
     if !package.active {
-        bot.send_message(msg.chat.id, "Paket sudah tidak aktif.")
+        bot.send_message(chat_id, "Paket sudah tidak aktif.")
             .await?;
         return Ok(());
     }
     if state.db.pending_payment_for_user(user_id).await?.is_some() {
         bot.send_message(
-            msg.chat.id,
+            chat_id,
             "Masih ada pembayaran pending. Selesaikan dulu atau tunggu kedaluwarsa.",
         )
         .await?;
@@ -505,11 +473,7 @@ async fn handle_buy(
             order_id: order_id.clone(),
             amount_idr: package.price_idr,
             item_name: format!("{} credit", package.credits),
-            customer_name: msg
-                .from
-                .as_ref()
-                .and_then(|user| user.username.clone())
-                .unwrap_or_else(|| "User".to_string()),
+            customer_name: username.unwrap_or("User").to_string(),
             expiry_minutes: state.config.payments.expiry_minutes,
         })
         .await;
@@ -526,12 +490,12 @@ async fn handle_buy(
             );
             match state.midtrans.fetch_qr(&charge.qr_url).await {
                 Ok(bytes) => {
-                    bot.send_photo(msg.chat.id, InputFile::memory(bytes).file_name("qris.png"))
+                    bot.send_photo(chat_id, InputFile::memory(bytes).file_name("qris.png"))
                         .caption(caption)
                         .await?;
                 }
                 Err(_) => {
-                    bot.send_message(msg.chat.id, format!("{caption}\nQR: {}", charge.qr_url))
+                    bot.send_message(chat_id, format!("{caption}\nQR: {}", charge.qr_url))
                         .await?;
                 }
             }
@@ -539,7 +503,7 @@ async fn handle_buy(
         Err(error) => {
             state.db.set_payment_failed(payment_id).await?;
             let _ = state.midtrans.cancel(&order_id).await;
-            bot.send_message(msg.chat.id, format!("Gagal membuat QRIS: {error}"))
+            bot.send_message(chat_id, format!("Gagal membuat QRIS: {error}"))
                 .await?;
         }
     }
@@ -696,6 +660,99 @@ async fn handle_session_upload(
         ),
     )
     .await?;
+    Ok(())
+}
+
+pub async fn handle_callback(
+    bot: Bot,
+    query: CallbackQuery,
+    state: Arc<AppState>,
+) -> HandlerResult {
+    let _ = bot.answer_callback_query(query.id.clone()).await;
+
+    let Some(message) = query.message.as_ref() else {
+        return Ok(());
+    };
+    if !message.chat().is_private() {
+        return Ok(());
+    }
+    let Ok(tg_id) = i64::try_from(query.from.id.0) else {
+        return Ok(());
+    };
+    if !authorize(&state, tg_id) {
+        return Ok(());
+    }
+    let user_id = state
+        .db
+        .upsert_user(tg_id, query.from.username.as_deref().unwrap_or(""))
+        .await?;
+    let admin = is_admin(&state, tg_id);
+    let data = query.data.as_deref().unwrap_or("");
+
+    match data {
+        "menu:main" => {
+            let view = main_menu_view(&state, user_id, admin).await?;
+            edit_view(&bot, &query, view).await?;
+        }
+        "menu:accounts" => {
+            let accounts = state.db.list_accounts(user_id).await?;
+            edit_view(&bot, &query, views::accounts(&accounts)).await?;
+        }
+        "menu:add" => edit_view(&bot, &query, views::add_help()).await?,
+        "menu:credits" => {
+            let credits = state.db.balance(user_id).await?;
+            edit_view(&bot, &query, views::credits(credits)).await?;
+        }
+        "menu:buy" => {
+            let packages = state.db.list_active_packages().await?;
+            edit_view(&bot, &query, views::buy(&packages)).await?;
+        }
+        "menu:help" => edit_view(&bot, &query, views::help(admin)).await?,
+        "admin:packages" if admin => {
+            let packages = state.db.list_all_packages().await?;
+            edit_view(&bot, &query, views::packages(&packages)).await?;
+        }
+        _ => {
+            if let Some(raw) = data.strip_prefix("pair:") {
+                if let Ok(id) = raw.parse::<i64>() {
+                    if let Some(account) = state.db.account_by_id_for_user(id, user_id).await? {
+                        let (_, code) = state.pairings.create(tg_id, Some(account.id));
+                        edit_view(&bot, &query, views::pairing(&account.label, &code)).await?;
+                    }
+                }
+            } else if let Some(raw) = data.strip_prefix("rm:") {
+                if let Ok(id) = raw.parse::<i64>() {
+                    if let Some(account) = state.db.account_by_id_for_user(id, user_id).await? {
+                        edit_view(&bot, &query, views::confirm_remove(&account)).await?;
+                    }
+                }
+            } else if let Some(raw) = data.strip_prefix("rmyes:") {
+                if let Ok(id) = raw.parse::<i64>() {
+                    if let Some(account) = state.db.account_by_id_for_user(id, user_id).await? {
+                        state.db.remove_account(user_id, &account.label).await?;
+                        let _ = state.sessions.remove(&account.id.to_string());
+                        let accounts = state.db.list_accounts(user_id).await?;
+                        edit_view(&bot, &query, views::accounts(&accounts)).await?;
+                    }
+                }
+            } else if let Some(raw) = data.strip_prefix("buy:") {
+                if let Ok(id) = raw.parse::<i64>() {
+                    handle_buy(
+                        &bot,
+                        message.chat().id,
+                        query.from.username.as_deref(),
+                        &state,
+                        user_id,
+                        tg_id,
+                        &id.to_string(),
+                    )
+                    .await?;
+                }
+            } else {
+                edit_view(&bot, &query, views::notice("Aksi tidak dikenal.")).await?;
+            }
+        }
+    }
     Ok(())
 }
 
