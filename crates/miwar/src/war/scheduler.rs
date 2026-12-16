@@ -38,10 +38,54 @@ pub async fn schedule(
         }
     }
 
+    let run_id = schedule_at(
+        bot,
+        chat_id,
+        state,
+        account,
+        user_id,
+        midnight_ms,
+        &war_date,
+    )
+    .await?;
+    Ok((run_id, midnight_ms))
+}
+
+/// Jalankan war ±15 detik dari sekarang untuk pengujian admin.
+pub async fn schedule_now(
+    bot: Bot,
+    chat_id: ChatId,
+    state: Arc<AppState>,
+    account: Account,
+    user_id: i64,
+) -> Result<i64> {
+    let now = crate::store::now_ms();
+    let war_date = format!("test-{now}");
+    schedule_at(
+        bot,
+        chat_id,
+        state,
+        account,
+        user_id,
+        now.saturating_add(15_000),
+        &war_date,
+    )
+    .await
+}
+
+async fn schedule_at(
+    bot: Bot,
+    chat_id: ChatId,
+    state: Arc<AppState>,
+    account: Account,
+    user_id: i64,
+    midnight_ms: i64,
+    war_date: &str,
+) -> Result<i64> {
     let credits = i64::from(state.config.limits.credits_per_account_per_war);
     let run_id = state
         .db
-        .upsert_war_run(account.id, &war_date, account.send_offset_ms, credits)
+        .upsert_war_run(account.id, war_date, account.send_offset_ms, credits)
         .await?;
 
     let hold_key = format!("war:{run_id}:hold");
@@ -53,7 +97,7 @@ pub async fn schedule(
 
     let task_state = Arc::clone(&state);
     let task_account = account.clone();
-    let task_date = war_date.clone();
+    let task_date = war_date.to_string();
     tokio::spawn(async move {
         let text = match runner::execute(
             &task_state,
@@ -72,5 +116,5 @@ pub async fn schedule(
         let _ = bot.send_message(chat_id, text).await;
     });
 
-    Ok((run_id, midnight_ms))
+    Ok(run_id)
 }

@@ -102,7 +102,8 @@ impl WarOutcome {
             lines.push(format!("Perkiraan tiba: {}", format_gmt8(arrival)));
         }
         if let Some(ts) = self.server_ts {
-            lines.push(format!("Server: {}", format_gmt8(ts)));
+            // Skala `ts` tidak konsisten antar respons; simpan apa adanya.
+            lines.push(format!("Server ts: {ts}"));
         }
         lines.join("\n")
     }
@@ -354,19 +355,24 @@ async fn execute_inner(
                 .await?;
             refund(state, user_id, run_id, war_date, credits).await?;
 
+            let mut message = parsed.message;
             if matches!(apply_result, ApplyResult::QuotaReached) {
-                offset_ms = next_offset(
-                    offset_ms,
-                    OffsetOutcome::QuotaReached {
-                        arrived_before_midnight: arrived_before,
-                    },
-                    config.offset_policy(),
-                );
-                state.db.set_account_offset(account.id, offset_ms).await?;
+                if is_test_run(war_date) {
+                    message.push_str(" (run uji: offset tidak diubah)");
+                } else {
+                    offset_ms = next_offset(
+                        offset_ms,
+                        OffsetOutcome::QuotaReached {
+                            arrived_before_midnight: arrived_before,
+                        },
+                        config.offset_policy(),
+                    );
+                    state.db.set_account_offset(account.id, offset_ms).await?;
+                    message.push_str(&format!(" (offset baru: {offset_ms} ms)"));
+                }
             }
 
-            let mut outcome =
-                WarOutcome::new(account, WarStatus::Failed, parsed.message, offset_ms);
+            let mut outcome = WarOutcome::new(account, WarStatus::Failed, message, offset_ms);
             outcome.sent_at_ms = Some(sent_at_ms);
             outcome.est_arrival_ms = Some(est_arrival_ms);
             outcome.server_ts = server_ts;
@@ -496,9 +502,20 @@ pub(super) fn headers(session: &PassTokenSession, token: &str) -> Result<HeaderM
     Ok(headers)
 }
 
+/// Run uji memakai tanggal `test-*` dan tidak boleh mengubah offset belajar.
+fn is_test_run(war_date: &str) -> bool {
+    war_date.starts_with("test-")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_runs_do_not_learn_offsets() {
+        assert!(is_test_run("test-1797400000000"));
+        assert!(!is_test_run("2026-12-17"));
+    }
 
     #[test]
     fn headers_contain_device_and_token() {

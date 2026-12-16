@@ -17,6 +17,8 @@ pub enum Command {
     War(String),
     /// Cek status akun sekarang tanpa apply: /warcheck <label>
     WarCheck(String),
+    /// Jalankan war sekarang untuk uji (admin): /warnow <label>
+    WarNow(String),
     /// Tambah akun: /add <label>
     Add(String),
     /// Hapus akun: /remove <label>

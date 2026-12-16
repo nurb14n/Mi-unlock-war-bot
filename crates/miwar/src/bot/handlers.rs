@@ -161,6 +161,44 @@ pub async fn handle_command(
                     .await?;
             }
         }
+        Command::WarNow(label) => {
+            if !is_admin(&state, tg_id) {
+                bot.send_message(msg.chat.id, "Hanya admin.").await?;
+            } else if state.db.count_active_war_runs(user_id).await?
+                >= i64::from(state.config.limits.max_concurrent_wars)
+            {
+                bot.send_message(msg.chat.id, "Batas war aktif tercapai.")
+                    .await?;
+            } else if let Some(account) = state.db.account_by_label(user_id, label.trim()).await? {
+                match crate::war::scheduler::schedule_now(
+                    bot.clone(),
+                    msg.chat.id,
+                    Arc::clone(&state),
+                    account,
+                    user_id,
+                )
+                .await
+                {
+                    Ok(_) => {
+                        bot.send_message(
+                            msg.chat.id,
+                            "War uji dijalankan (±15 detik); hasil dikirim ke chat ini.",
+                        )
+                        .await?;
+                    }
+                    Err(error) => {
+                        bot.send_message(
+                            msg.chat.id,
+                            format!("Gagal menjalankan war uji: {error}"),
+                        )
+                        .await?;
+                    }
+                }
+            } else {
+                bot.send_message(msg.chat.id, "Akun tidak ditemukan.")
+                    .await?;
+            }
+        }
         Command::Add(label) => {
             let label = label.trim();
             if label.is_empty() || label.chars().count() > 32 {
