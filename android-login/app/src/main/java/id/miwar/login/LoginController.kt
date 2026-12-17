@@ -41,6 +41,7 @@ data class LoginUiState(
     val error: String? = null,
     val sessions: List<StoredMiSession> = emptyList(),
     val addingSession: Boolean = false,
+    val sendingUserId: String? = null,
     val maxAccounts: Int = 3,
     val captcha: ImageBitmap? = null,
     val captchaError: Boolean = false,
@@ -441,7 +442,12 @@ class LoginController(private val scope: CoroutineScope) {
         if (stored.sent) return
         val session = PassTokenSession(stored.userId, stored.passToken, stored.deviceId)
 
-        state = current.copy(loading = true, error = null, status = "Mengambil service token...")
+        state = current.copy(
+            loading = true,
+            sendingUserId = userId,
+            error = null,
+            status = "Mengambil service token...",
+        )
         scope.launch {
             var warning: String? = null
             val service = try {
@@ -475,6 +481,7 @@ class LoginController(private val scope: CoroutineScope) {
             val combined = if (warning == null) message else "$message ($warning)"
             state = state.copy(
                 loading = false,
+                sendingUserId = null,
                 status = if (ok) combined else null,
                 error = if (ok) null else combined,
             )

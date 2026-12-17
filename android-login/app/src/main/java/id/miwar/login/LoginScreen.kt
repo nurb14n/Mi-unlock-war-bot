@@ -1,6 +1,7 @@
 package id.miwar.login
 
 import android.content.Context
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,6 +15,8 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -23,6 +26,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CenterAlignedTopAppBar
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
@@ -48,13 +52,16 @@ import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 
@@ -64,9 +71,18 @@ fun MiWarApp(controller: LoginController) {
     val context = LocalContext.current
     val state = controller.state
     val snackbarHostState = remember { SnackbarHostState() }
+    val scrollState = rememberScrollState()
+    val bringIntoView = remember { BringIntoViewRequester() }
     var confirmLogout by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) { controller.restore(context) }
+
+    // Saat form tambah akun dibuka, gulirkan supaya langsung terlihat.
+    LaunchedEffect(state.addingSession) {
+        if (state.addingSession) {
+            runCatching { bringIntoView.bringIntoView() }
+        }
+    }
 
     // Umpan balik global: satu pesan terakhir, tanpa menumpuk antrean.
     LaunchedEffect(state.status, state.error, state.loading) {
@@ -83,7 +99,20 @@ fun MiWarApp(controller: LoginController) {
         Scaffold(
             topBar = {
                 CenterAlignedTopAppBar(
-                    title = { Text("Miunlock War") },
+                    title = {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("Miunlock War")
+                            if (state.authToken.isNotEmpty() && state.email.isNotEmpty()) {
+                                Text(
+                                    state.email,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    },
                     actions = {
                         if (state.authToken.isNotEmpty()) {
                             TextButton(onClick = { confirmLogout = true }) {
@@ -100,7 +129,7 @@ fun MiWarApp(controller: LoginController) {
                     .fillMaxSize()
                     .padding(padding)
                     .imePadding()
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(scrollState)
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -109,11 +138,7 @@ fun MiWarApp(controller: LoginController) {
                 }
 
                 if (state.authToken.isEmpty()) {
-                    Text(
-                        "Masuk dengan akun klien, lalu hubungkan akun Mi untuk menjadwalkan war.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    BrandHero()
                     AuthCard(controller)
                 } else {
                     DashboardCard(controller)
@@ -121,7 +146,10 @@ fun MiWarApp(controller: LoginController) {
                         MiAccountsCard(controller)
                     }
                     if (state.sessions.isEmpty() || state.addingSession) {
-                        LoginCard(controller)
+                        LoginCard(
+                            controller,
+                            modifier = Modifier.bringIntoViewRequester(bringIntoView),
+                        )
                     }
                 }
             }
@@ -153,6 +181,43 @@ fun MiWarApp(controller: LoginController) {
                 },
             )
         }
+    }
+}
+
+@Composable
+private fun BrandHero() {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 12.dp, bottom = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Surface(
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.primaryContainer,
+            modifier = Modifier.size(72.dp),
+        ) {
+            Image(
+                painter = painterResource(R.drawable.ic_launcher_foreground),
+                contentDescription = null,
+                colorFilter = ColorFilter.tint(MaterialTheme.colorScheme.primary),
+                modifier = Modifier
+                    .padding(12.dp)
+                    .fillMaxSize(),
+            )
+        }
+        Text("Miunlock War", style = MaterialTheme.typography.headlineSmall)
+        Text(
+            "Login akun Mi, kirim sesinya, lalu jadwalkan war.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            "v${BuildConfig.VERSION_NAME}",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 
@@ -255,13 +320,13 @@ private fun AuthCard(controller: LoginController) {
 }
 
 @Composable
-private fun LoginCard(controller: LoginController) {
+private fun LoginCard(controller: LoginController, modifier: Modifier = Modifier) {
     val state = controller.state
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
     var passwordVisible by remember { mutableStateOf(false) }
 
-    Card(modifier = Modifier.fillMaxWidth()) {
+    Card(modifier = modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -349,7 +414,7 @@ private fun MiAccountsCard(controller: LoginController) {
     val state = controller.state
     val context = LocalContext.current
 
-    Card(modifier = Modifier.fillMaxWidth()) {
+    Card(modifier = Modifier.fillMaxWidth().animateContentSize()) {
         Column(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -388,7 +453,15 @@ private fun MiAccountsCard(controller: LoginController) {
                                 onClick = { controller.send(context, stored.userId) },
                                 enabled = !state.loading,
                             ) {
-                                Text("Kirim")
+                                if (state.sendingUserId == stored.userId) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                    )
+                                } else {
+                                    Text("Kirim")
+                                }
                             }
                         }
                     }
@@ -457,6 +530,11 @@ private fun DashboardCard(controller: LoginController) {
                     Text(
                         "${state.credits} credit",
                         style = MaterialTheme.typography.headlineSmall,
+                        color = if (state.credits > 0) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
                     )
                 }
                 TextButton(
@@ -596,14 +674,22 @@ private fun AccountRow(
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = Modifier.weight(1f)) {
-                Text(account.label, style = MaterialTheme.typography.titleSmall)
+                Text(
+                    account.label,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
                 Text(
                     account.xiaomiUserId?.let { "ID $it" } ?: "Belum tertaut",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Button(onClick = onWar, enabled = !busy && canWar) {
+            val warActive = account.lastStatus == "reserved" ||
+                account.lastStatus == "sent" ||
+                account.lastStatus == "unknown"
+            Button(onClick = onWar, enabled = !busy && canWar && !warActive) {
                 Text("War")
             }
         }
