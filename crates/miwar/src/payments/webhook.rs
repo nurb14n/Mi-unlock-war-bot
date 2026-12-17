@@ -304,6 +304,7 @@ struct MeResponse {
     message: String,
     email: String,
     credits: i64,
+    max_accounts: i64,
     accounts: Vec<AccountView>,
 }
 
@@ -314,6 +315,7 @@ impl MeResponse {
             message: message.into(),
             email: String::new(),
             credits: 0,
+            max_accounts: 0,
             accounts: Vec::new(),
         }
     }
@@ -425,6 +427,7 @@ async fn me(State(state): State<WebhookState>, headers: HeaderMap) -> Json<MeRes
         message: String::new(),
         email,
         credits,
+        max_accounts: i64::from(state.app.config.limits.max_accounts_per_user),
         accounts: views,
     })
 }

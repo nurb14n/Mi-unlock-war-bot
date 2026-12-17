@@ -27,6 +27,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -46,6 +47,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -115,10 +117,11 @@ fun MiWarApp(controller: LoginController) {
                     AuthCard(controller)
                 } else {
                     DashboardCard(controller)
-                    if (state.session == null) {
+                    if (state.sessions.isNotEmpty()) {
+                        MiAccountsCard(controller)
+                    }
+                    if (state.sessions.isEmpty() || state.addingSession) {
                         LoginCard(controller)
-                    } else {
-                        ConnectedCard(controller)
                     }
                 }
             }
@@ -263,7 +266,10 @@ private fun LoginCard(controller: LoginController) {
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("Login akun Mi", style = MaterialTheme.typography.titleMedium)
+            Text(
+                if (state.addingSession) "Tambah akun Mi" else "Login akun Mi",
+                style = MaterialTheme.typography.titleMedium,
+            )
             Text(
                 "Kode verifikasi diminta bila akun memakai 2FA.",
                 style = MaterialTheme.typography.bodySmall,
@@ -325,65 +331,105 @@ private fun LoginCard(controller: LoginController) {
             ) {
                 Text(if (state.loading) "Memproses..." else "Masuk akun Mi")
             }
+            if (state.addingSession) {
+                TextButton(
+                    onClick = { controller.cancelAdd() },
+                    enabled = !state.loading,
+                    modifier = Modifier.align(Alignment.CenterHorizontally),
+                ) {
+                    Text("Batal")
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun ConnectedCard(controller: LoginController) {
+private fun MiAccountsCard(controller: LoginController) {
     val state = controller.state
     val context = LocalContext.current
-    val userId = state.session?.userId ?: "-"
 
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    modifier = Modifier.size(48.dp),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Akun Mi di perangkat",
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    "${state.sessions.size}/${state.maxAccounts}",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            state.sessions.forEachIndexed { index, stored ->
+                if (index > 0) HorizontalDivider()
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                stored.hint.ifBlank { "ID ${stored.userId}" },
+                                style = MaterialTheme.typography.titleSmall,
+                            )
+                            Text(
+                                "Akun ${index + 1}/${state.maxAccounts} · ID ${stored.userId}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        if (stored.sent) {
+                            Pill("Terkirim", MaterialTheme.colorScheme.tertiary)
+                        } else {
+                            Button(
+                                onClick = { controller.send(context, stored.userId) },
+                                enabled = !state.loading,
+                            ) {
+                                Text("Kirim")
+                            }
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            "✓",
-                            style = MaterialTheme.typography.titleLarge,
-                            color = MaterialTheme.colorScheme.primary,
+                            if (stored.sent) {
+                                "Sesi sudah dikirim ke server."
+                            } else {
+                                "Sesi belum dikirim."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
                         )
+                        TextButton(
+                            onClick = { controller.removeSession(context, stored.userId) },
+                            enabled = !state.loading,
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                        ) {
+                            Text(
+                                "Hapus",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
                     }
                 }
-                Column {
-                    Text("Akun Mi terhubung", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        "ID $userId · siap dikirim",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
             }
-            Button(
-                onClick = { controller.send() },
-                enabled = !state.loading,
+            OutlinedButton(
+                onClick = { controller.addAccount() },
+                enabled = state.sessions.size < state.maxAccounts &&
+                    !state.loading && !state.addingSession,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text(if (state.loading) "Mengirim..." else "Kirim sesi ke server")
-            }
-            Text(
-                "Sesi dan service token dikirim ke server agar war bisa dijalankan dari sini.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            TextButton(
-                onClick = { controller.logout(context) },
-                enabled = !state.loading,
-                modifier = Modifier.align(Alignment.CenterHorizontally),
-            ) {
-                Text("Ganti akun Mi")
+                Text(
+                    if (state.sessions.size < state.maxAccounts) {
+                        "Tambah akun Mi"
+                    } else {
+                        "Batas ${state.maxAccounts} akun tercapai"
+                    },
+                )
             }
         }
     }
@@ -432,11 +478,7 @@ private fun DashboardCard(controller: LoginController) {
             Text("Akun Mi", style = MaterialTheme.typography.titleMedium)
             if (state.accounts.isEmpty()) {
                 Text(
-                    if (state.session == null) {
-                        "Belum ada akun terhubung. Login akun Mi di bawah lalu kirim sesinya."
-                    } else {
-                        "Belum ada akun terhubung. Kirim sesi akun Mi di bawah."
-                    },
+                    "Belum ada akun terhubung. Login akun Mi di bawah lalu kirim sesinya.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -609,6 +651,18 @@ private fun AccountRow(
 }
 
 @Composable
+private fun Pill(text: String, color: Color) {
+    Surface(shape = MaterialTheme.shapes.small, color = color.copy(alpha = 0.12f)) {
+        Text(
+            text,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+            style = MaterialTheme.typography.labelSmall,
+            color = color,
+        )
+    }
+}
+
+@Composable
 private fun StatusPill(status: String) {
     val color = when (status) {
         "reserved", "sent" -> MaterialTheme.colorScheme.primary
@@ -624,14 +678,7 @@ private fun StatusPill(status: String) {
         "unknown" -> "Tidak pasti"
         else -> status
     }
-    Surface(shape = MaterialTheme.shapes.small, color = color.copy(alpha = 0.12f)) {
-        Text(
-            label,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-            style = MaterialTheme.typography.labelSmall,
-            color = color,
-        )
-    }
+    Pill(label, color)
 }
 
 private fun formatWarDate(date: String?): String? {

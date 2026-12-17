@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.util.Base64
 import androidx.core.content.edit
+import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -11,9 +12,19 @@ import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
+/** Satu sesi Mi yang tersimpan di perangkat (maks. mengikuti batas server). */
+data class StoredMiSession(
+    val userId: String,
+    val passToken: String,
+    val deviceId: String,
+    val hint: String = "",
+    val sent: Boolean = false,
+)
+
 /** Penyimpanan sesi Mi di SharedPreferences privat aplikasi. */
 object SessionPrefs {
     private const val FILE = "miwar_session"
+    private const val MI_SESSIONS = "mi_sessions"
     private const val USER_ID = "user_id"
     private const val PASS_TOKEN = "pass_token"
     private const val DEVICE_ID = "device_id"
@@ -24,25 +35,64 @@ object SessionPrefs {
     private fun prefs(context: Context): SharedPreferences =
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
-    fun save(context: Context, session: PassTokenSession) {
-        prefs(context).edit {
-            putString(USER_ID, session.userId)
-            putString(PASS_TOKEN, session.passToken)
-            putString(DEVICE_ID, session.deviceId)
-        }
-    }
-
-    fun load(context: Context): PassTokenSession? {
+    fun loadSessions(context: Context): List<StoredMiSession> {
         val prefs = prefs(context)
-        val userId = prefs.getString(USER_ID, null) ?: return null
-        val passToken = prefs.getString(PASS_TOKEN, null) ?: return null
-        val deviceId = prefs.getString(DEVICE_ID, null) ?: return null
-        return PassTokenSession(userId, passToken, deviceId)
+        val raw = prefs.getString(MI_SESSIONS, null)
+        if (raw != null) {
+            return try {
+                val array = JSONArray(raw)
+                buildList {
+                    for (index in 0 until array.length()) {
+                        val item = array.optJSONObject(index) ?: continue
+                        val userId = item.optString("user_id")
+                        val passToken = item.optString("pass_token")
+                        val deviceId = item.optString("device_id")
+                        if (userId.isEmpty() || passToken.isEmpty() || deviceId.isEmpty()) {
+                            continue
+                        }
+                        add(
+                            StoredMiSession(
+                                userId = userId,
+                                passToken = passToken,
+                                deviceId = deviceId,
+                                hint = item.optString("hint"),
+                                sent = item.optBoolean("sent"),
+                            ),
+                        )
+                    }
+                }
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+        // Migrasi dari penyimpanan satu sesi versi lama.
+        val userId = prefs.getString(USER_ID, null) ?: return emptyList()
+        val passToken = prefs.getString(PASS_TOKEN, null) ?: return emptyList()
+        val deviceId = prefs.getString(DEVICE_ID, null) ?: return emptyList()
+        return listOf(
+            StoredMiSession(
+                userId = userId,
+                passToken = passToken,
+                deviceId = deviceId,
+                hint = prefs.getString(ACCOUNT_HINT, "").orEmpty(),
+            ),
+        )
     }
 
-    /** Hapus sesi Mi saja; login klien tetap tersimpan. */
-    fun clear(context: Context) {
+    fun saveSessions(context: Context, sessions: List<StoredMiSession>) {
+        val array = JSONArray()
+        sessions.forEach { session ->
+            array.put(
+                JSONObject()
+                    .put("user_id", session.userId)
+                    .put("pass_token", session.passToken)
+                    .put("device_id", session.deviceId)
+                    .put("hint", session.hint)
+                    .put("sent", session.sent),
+            )
+        }
         prefs(context).edit {
+            putString(MI_SESSIONS, array.toString())
             remove(USER_ID)
             remove(PASS_TOKEN)
             remove(DEVICE_ID)
@@ -50,13 +100,16 @@ object SessionPrefs {
         }
     }
 
-    /** Email/nomor HP yang dipakai login Mi, untuk label akun di server. */
-    fun saveHint(context: Context, hint: String) {
-        prefs(context).edit { putString(ACCOUNT_HINT, hint) }
+    /** Hapus semua sesi Mi; login klien tetap tersimpan. */
+    fun clear(context: Context) {
+        prefs(context).edit {
+            remove(MI_SESSIONS)
+            remove(USER_ID)
+            remove(PASS_TOKEN)
+            remove(DEVICE_ID)
+            remove(ACCOUNT_HINT)
+        }
     }
-
-    fun accountHint(context: Context): String =
-        prefs(context).getString(ACCOUNT_HINT, "").orEmpty()
 
     fun authToken(context: Context): String =
         prefs(context).getString(AUTH_TOKEN, "").orEmpty()

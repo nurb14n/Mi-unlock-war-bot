@@ -39,8 +39,9 @@ data class LoginUiState(
     val loading: Boolean = false,
     val status: String? = null,
     val error: String? = null,
-    val session: PassTokenSession? = null,
-    val accountHint: String = "",
+    val sessions: List<StoredMiSession> = emptyList(),
+    val addingSession: Boolean = false,
+    val maxAccounts: Int = 3,
     val captcha: ImageBitmap? = null,
     val captchaError: Boolean = false,
     val captchaPurpose: CaptchaPurpose? = null,
@@ -59,11 +60,15 @@ class LoginController(private val scope: CoroutineScope) {
     private val http = OkHttpClient()
 
     fun restore(context: Context) {
+        val sessions = SessionPrefs.loadSessions(context)
+        if (sessions.isNotEmpty()) {
+            // Normalisasi format lama (satu sesi) ke daftar.
+            SessionPrefs.saveSessions(context, sessions)
+        }
         state = state.copy(
             authToken = SessionPrefs.authToken(context),
             email = SessionPrefs.clientEmail(context),
-            session = SessionPrefs.load(context),
-            accountHint = SessionPrefs.accountHint(context),
+            sessions = sessions,
         )
         if (state.authToken.isNotEmpty()) {
             refreshDashboard()
@@ -110,6 +115,8 @@ class LoginController(private val scope: CoroutineScope) {
                     credits = result.optLong("credits"),
                     email = result.optString("email").ifEmpty { state.email },
                     accounts = accounts,
+                    maxAccounts = result.optInt("max_accounts", 0)
+                        .takeIf { it > 0 } ?: state.maxAccounts,
                 )
             } else {
                 state = state.copy(
@@ -391,19 +398,48 @@ class LoginController(private val scope: CoroutineScope) {
         state = state.copy(codeSent = false)
     }
 
-    fun logout(context: Context) {
-        SessionPrefs.clear(context)
+    /** Buka form login untuk menambah akun Mi tanpa mengeluarkan sesi yang ada. */
+    fun addAccount() {
+        val current = state
+        if (current.sessions.size >= current.maxAccounts) {
+            state = current.copy(error = "Batas ${current.maxAccounts} akun Mi tercapai.")
+            return
+        }
         auth.reset()
-        state = state.copy(session = null, accountHint = "", username = "", password = "")
+        state = current.copy(
+            addingSession = true,
+            username = "",
+            password = "",
+            error = null,
+            status = null,
+        )
     }
 
-    fun send() {
+    fun cancelAdd() {
+        state = state.copy(
+            addingSession = false,
+            username = "",
+            password = "",
+            error = null,
+        )
+    }
+
+    /** Hapus satu sesi Mi dari perangkat saja; akun di server tidak dihapus. */
+    fun removeSession(context: Context, userId: String) {
+        val next = state.sessions.filterNot { it.userId == userId }
+        SessionPrefs.saveSessions(context, next)
+        state = state.copy(sessions = next)
+    }
+
+    fun send(context: Context, userId: String) {
         val current = state
-        val session = current.session ?: return
         if (current.authToken.isBlank()) {
             state = current.copy(error = "Login akun klien dulu.")
             return
         }
+        val stored = current.sessions.firstOrNull { it.userId == userId } ?: return
+        if (stored.sent) return
+        val session = PassTokenSession(stored.userId, stored.passToken, stored.deviceId)
 
         state = current.copy(loading = true, error = null, status = "Mengambil service token...")
         scope.launch {
@@ -418,7 +454,7 @@ class LoginController(private val scope: CoroutineScope) {
                 current.authToken,
                 session,
                 service?.cookies ?: emptyMap(),
-                current.accountHint,
+                stored.hint,
             )
 
             state = state.copy(status = "Mengirim sesi ke server...")
@@ -443,6 +479,11 @@ class LoginController(private val scope: CoroutineScope) {
                 error = if (ok) null else combined,
             )
             if (ok) {
+                val next = state.sessions.map {
+                    if (it.userId == stored.userId) it.copy(sent = true) else it
+                }
+                SessionPrefs.saveSessions(context, next)
+                state = state.copy(sessions = next)
                 refreshDashboard()
             }
         }
@@ -451,11 +492,26 @@ class LoginController(private val scope: CoroutineScope) {
     private fun handle(context: Context, event: AuthEvent) {
         when (event) {
             is AuthEvent.Done -> {
-                SessionPrefs.save(context, event.session)
-                SessionPrefs.saveHint(context, state.username.trim())
+                val entry = StoredMiSession(
+                    userId = event.session.userId,
+                    passToken = event.session.passToken,
+                    deviceId = event.session.deviceId,
+                    hint = state.username.trim(),
+                    sent = false,
+                )
+                val without = state.sessions.filterNot { it.userId == entry.userId }
+                val next = if (without.size < state.maxAccounts) {
+                    without + entry
+                } else {
+                    // Slot penuh: buang sesi terlama.
+                    without.drop(1) + entry
+                }
+                SessionPrefs.saveSessions(context, next)
                 state = state.copy(
-                    session = event.session,
-                    accountHint = state.username.trim(),
+                    sessions = next,
+                    addingSession = false,
+                    username = "",
+                    password = "",
                     status = "Akun Mi terhubung.",
                     error = null,
                 )
