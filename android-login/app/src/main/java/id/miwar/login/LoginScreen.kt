@@ -5,14 +5,18 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -20,88 +24,131 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MiWarApp(controller: LoginController) {
     val context = LocalContext.current
+    val state = controller.state
+    val snackbarHostState = remember { SnackbarHostState() }
+    var confirmLogout by remember { mutableStateOf(false) }
+
     LaunchedEffect(Unit) { controller.restore(context) }
+
+    // Umpan balik global: satu pesan terakhir, tanpa menumpuk antrean.
+    LaunchedEffect(state.status, state.error, state.loading) {
+        if (!state.loading) {
+            val message = state.error ?: state.status
+            if (message != null) {
+                snackbarHostState.showSnackbar(message)
+                controller.clearMessage()
+            }
+        }
+    }
 
     MiwarTheme {
         Scaffold(
-            topBar = { CenterAlignedTopAppBar(title = { Text("Miunlock War") }) },
+            topBar = {
+                CenterAlignedTopAppBar(
+                    title = { Text("Miunlock War") },
+                    actions = {
+                        if (state.authToken.isNotEmpty()) {
+                            TextButton(onClick = { confirmLogout = true }) {
+                                Text("Keluar")
+                            }
+                        }
+                    },
+                )
+            },
+            snackbarHost = { SnackbarHost(snackbarHostState) },
         ) { padding ->
-            val state = controller.state
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding)
+                    .imePadding()
                     .verticalScroll(rememberScrollState())
-                    .padding(16.dp),
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text(
-                    "Login akun Mi di perangkat ini, lalu kirim sesinya ke server.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-
-                if (state.authToken.isNotEmpty()) {
-                    DashboardCard(controller)
-                }
-
-                when {
-                    state.authToken.isEmpty() -> AuthCard(controller)
-                    state.session == null -> LoginCard(controller)
-                    else -> ConnectedCards(controller, context)
-                }
-
-                if (state.loading) {
+                if (state.loading || state.dashboardLoading) {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
-                state.status?.let {
-                    Text(it, style = MaterialTheme.typography.bodySmall)
-                }
-                state.error?.let {
+
+                if (state.authToken.isEmpty()) {
                     Text(
-                        it,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
+                        "Masuk dengan akun klien, lalu hubungkan akun Mi untuk menjadwalkan war.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    AuthCard(controller)
+                } else {
+                    DashboardCard(controller)
+                    if (state.session == null) {
+                        LoginCard(controller)
+                    } else {
+                        ConnectedCard(controller)
+                    }
                 }
             }
         }
 
-        val state = controller.state
         if (state.captcha != null) {
-            CaptchaDialog(controller, context)
+            CaptchaDialog(controller)
         }
-        state.verifyOptions?.let { options ->
-            VerifyDialog(controller, context, options)
-        }
+        state.verifyOptions?.let { options -> VerifyDialog(controller, options) }
         if (state.codeSent) {
-            CodeDialog(controller, context)
+            CodeDialog(controller)
+        }
+
+        if (confirmLogout) {
+            AlertDialog(
+                onDismissRequest = { confirmLogout = false },
+                title = { Text("Keluar akun") },
+                text = { Text("Keluar dari akun klien? Sesi Mi di perangkat ini juga akan dihapus.") },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            confirmLogout = false
+                            controller.logoutClient(context)
+                        },
+                    ) { Text("Keluar") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmLogout = false }) { Text("Batal") }
+                },
+            )
         }
     }
 }
@@ -110,6 +157,8 @@ fun MiWarApp(controller: LoginController) {
 private fun AuthCard(controller: LoginController) {
     val state = controller.state
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
+    var passwordVisible by remember { mutableStateOf(false) }
 
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(
@@ -125,7 +174,14 @@ private fun AuthCard(controller: LoginController) {
                 onValueChange = controller::updateAuthEmail,
                 label = { Text("Email") },
                 singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                enabled = !state.loading,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Email,
+                    imeAction = ImeAction.Next,
+                ),
+                keyboardActions = KeyboardActions(
+                    onNext = { focusManager.moveFocus(FocusDirection.Down) },
+                ),
                 modifier = Modifier.fillMaxWidth(),
             )
             OutlinedTextField(
@@ -133,21 +189,59 @@ private fun AuthCard(controller: LoginController) {
                 onValueChange = controller::updateAuthPassword,
                 label = { Text("Password") },
                 singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                enabled = !state.loading,
+                visualTransformation = if (passwordVisible) {
+                    VisualTransformation.None
+                } else {
+                    PasswordVisualTransformation()
+                },
+                trailingIcon = {
+                    TextButton(
+                        onClick = { passwordVisible = !passwordVisible },
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                    ) {
+                        Text(
+                            if (passwordVisible) "Sembunyi" else "Lihat",
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
+                },
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Password,
+                    imeAction = ImeAction.Done,
+                ),
+                keyboardActions = KeyboardActions(
+                    onDone = {
+                        focusManager.clearFocus()
+                        controller.submitAuth(context)
+                    },
+                ),
                 modifier = Modifier.fillMaxWidth(),
             )
             Button(
-                onClick = { controller.submitAuth(context) },
+                onClick = {
+                    focusManager.clearFocus()
+                    controller.submitAuth(context)
+                },
                 enabled = !state.loading,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text(if (state.registerMode) "Daftar" else "Login")
+                Text(
+                    when {
+                        state.loading -> "Memproses..."
+                        state.registerMode -> "Daftar"
+                        else -> "Masuk"
+                    },
+                )
             }
-            TextButton(onClick = { controller.toggleAuthMode() }) {
+            TextButton(
+                onClick = { controller.toggleAuthMode() },
+                enabled = !state.loading,
+                modifier = Modifier.align(Alignment.CenterHorizontally),
+            ) {
                 Text(
                     if (state.registerMode) {
-                        "Sudah punya akun? Login"
+                        "Sudah punya akun? Masuk"
                     } else {
                         "Belum punya akun? Daftar"
                     },
@@ -161,6 +255,8 @@ private fun AuthCard(controller: LoginController) {
 private fun LoginCard(controller: LoginController) {
     val state = controller.state
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
+    var passwordVisible by remember { mutableStateOf(false) }
 
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(
@@ -168,36 +264,75 @@ private fun LoginCard(controller: LoginController) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text("Login akun Mi", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Kode verifikasi diminta bila akun memakai 2FA.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             OutlinedTextField(
                 value = state.username,
                 onValueChange = controller::updateUsername,
                 label = { Text("Akun Mi (email/HP/ID)") },
                 singleLine = true,
+                enabled = !state.loading,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                keyboardActions = KeyboardActions(
+                    onNext = { focusManager.moveFocus(FocusDirection.Down) },
+                ),
                 modifier = Modifier.fillMaxWidth(),
             )
             OutlinedTextField(
                 value = state.password,
                 onValueChange = controller::updatePassword,
-                label = { Text("Password") },
+                label = { Text("Password Mi") },
                 singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                enabled = !state.loading,
+                visualTransformation = if (passwordVisible) {
+                    VisualTransformation.None
+                } else {
+                    PasswordVisualTransformation()
+                },
+                trailingIcon = {
+                    TextButton(
+                        onClick = { passwordVisible = !passwordVisible },
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                    ) {
+                        Text(
+                            if (passwordVisible) "Sembunyi" else "Lihat",
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
+                },
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Password,
+                    imeAction = ImeAction.Done,
+                ),
+                keyboardActions = KeyboardActions(
+                    onDone = {
+                        focusManager.clearFocus()
+                        controller.login(context)
+                    },
+                ),
                 modifier = Modifier.fillMaxWidth(),
             )
             Button(
-                onClick = { controller.login(context) },
+                onClick = {
+                    focusManager.clearFocus()
+                    controller.login(context)
+                },
                 enabled = !state.loading,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text("Login")
+                Text(if (state.loading) "Memproses..." else "Masuk akun Mi")
             }
         }
     }
 }
 
 @Composable
-private fun ConnectedCards(controller: LoginController, context: Context) {
+private fun ConnectedCard(controller: LoginController) {
     val state = controller.state
+    val context = LocalContext.current
     val userId = state.session?.userId ?: "-"
 
     Card(modifier = Modifier.fillMaxWidth()) {
@@ -225,45 +360,30 @@ private fun ConnectedCards(controller: LoginController, context: Context) {
                 Column {
                     Text("Akun Mi terhubung", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "ID $userId · sesi siap dikirim",
+                        "ID $userId · siap dikirim",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
-            Text(
-                "Akun klien: ${state.email}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { controller.logout(context) }) {
-                    Text("Ganti akun Mi")
-                }
-                TextButton(onClick = { controller.logoutClient(context) }) {
-                    Text("Keluar")
-                }
-            }
-        }
-    }
-
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text("Kirim sesi", style = MaterialTheme.typography.titleMedium)
-            Text(
-                "Sesi Mi dikirim ke server. Admin memakai data ini untuk credit dan war.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
             Button(
                 onClick = { controller.send() },
                 enabled = !state.loading,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(if (state.loading) "Mengirim..." else "Kirim sesi ke server")
+            }
+            Text(
+                "Sesi dan service token dikirim ke server agar war bisa dijalankan dari sini.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            TextButton(
+                onClick = { controller.logout(context) },
+                enabled = !state.loading,
+                modifier = Modifier.align(Alignment.CenterHorizontally),
+            ) {
+                Text("Ganti akun Mi")
             }
         }
     }
@@ -272,6 +392,7 @@ private fun ConnectedCards(controller: LoginController, context: Context) {
 @Composable
 private fun DashboardCard(controller: LoginController) {
     val state = controller.state
+    var warTarget by remember { mutableStateOf<String?>(null) }
 
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(
@@ -294,54 +415,107 @@ private fun DashboardCard(controller: LoginController) {
                     onClick = { controller.refreshDashboard() },
                     enabled = !state.dashboardLoading,
                 ) {
-                    Text("Muat ulang")
+                    Text(if (state.dashboardLoading) "Memuat..." else "Muat ulang")
                 }
             }
-
-            Text("Akun Mi", style = MaterialTheme.typography.titleMedium)
-            if (state.accounts.isEmpty()) {
+            if (state.credits <= 0) {
                 Text(
-                    "Belum ada akun. Login Mi lalu kirim sesi di atas.",
+                    "Credit diisi admin. Setiap war memakai 1 credit.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            state.accounts.forEach { account ->
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(account.label, style = MaterialTheme.typography.titleSmall)
-                            Text(
-                                account.xiaomiUserId?.let { "ID $it" } ?: "Belum tertaut",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Button(
-                            onClick = { controller.startWar(account.label) },
-                            enabled = !state.dashboardLoading,
-                        ) {
-                            Text("War")
-                        }
-                    }
-                    account.lastStatus?.let { status ->
-                        Text(
-                            "War terakhir: $status",
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                    account.lastMessage?.takeIf { it.isNotBlank() }?.let { message ->
-                        Text(
-                            message.take(200),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
+
+            HorizontalDivider()
+            Text("Akun Mi", style = MaterialTheme.typography.titleMedium)
+            if (state.accounts.isEmpty()) {
+                Text(
+                    if (state.session == null) {
+                        "Belum ada akun terhubung. Login akun Mi di bawah lalu kirim sesinya."
+                    } else {
+                        "Belum ada akun terhubung. Kirim sesi akun Mi di bawah."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            state.accounts.forEachIndexed { index, account ->
+                if (index > 0) HorizontalDivider()
+                AccountRow(
+                    account = account,
+                    canWar = state.credits > 0,
+                    busy = state.dashboardLoading,
+                    onWar = { warTarget = account.label },
+                )
             }
 
             Text(
-                "War dijalankan pukul 00:00 GMT+8 (23:00 WIB).",
+                "War berjalan pukul 00:00 GMT+8 (23:00 WIB).",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+
+    warTarget?.let { label ->
+        AlertDialog(
+            onDismissRequest = { warTarget = null },
+            title = { Text("Jadwalkan war") },
+            text = { Text("Jalankan war untuk akun \"$label\" malam ini? 1 credit akan ditahan.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        warTarget = null
+                        controller.startWar(label)
+                    },
+                ) { Text("Jadwalkan") }
+            },
+            dismissButton = {
+                TextButton(onClick = { warTarget = null }) { Text("Batal") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun AccountRow(
+    account: ClientAccount,
+    canWar: Boolean,
+    busy: Boolean,
+    onWar: () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(account.label, style = MaterialTheme.typography.titleSmall)
+                Text(
+                    account.xiaomiUserId?.let { "ID $it" } ?: "Belum tertaut",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Button(onClick = onWar, enabled = !busy && canWar) {
+                Text("War")
+            }
+        }
+        account.lastStatus?.let { status ->
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                StatusPill(status)
+                formatWarDate(account.warDate)?.let {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+        account.lastMessage?.takeIf { it.isNotBlank() }?.let { message ->
+            Text(
+                message.take(200),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -350,12 +524,53 @@ private fun DashboardCard(controller: LoginController) {
 }
 
 @Composable
-private fun CaptchaDialog(controller: LoginController, context: Context) {
+private fun StatusPill(status: String) {
+    val color = when (status) {
+        "reserved", "sent" -> MaterialTheme.colorScheme.primary
+        "success" -> MaterialTheme.colorScheme.tertiary
+        "failed" -> MaterialTheme.colorScheme.error
+        else -> MaterialTheme.colorScheme.outline
+    }
+    val label = when (status) {
+        "reserved" -> "Terjadwal"
+        "sent" -> "Terkirim"
+        "success" -> "Berhasil"
+        "failed" -> "Gagal"
+        "unknown" -> "Tidak pasti"
+        else -> status
+    }
+    Surface(shape = MaterialTheme.shapes.small, color = color.copy(alpha = 0.12f)) {
+        Text(
+            label,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+            style = MaterialTheme.typography.labelSmall,
+            color = color,
+        )
+    }
+}
+
+private fun formatWarDate(date: String?): String? {
+    val parts = date?.split('-') ?: return null
+    if (parts.size != 3) return date
+    val months = listOf(
+        "Jan", "Feb", "Mar", "Apr", "Mei", "Jun",
+        "Jul", "Agu", "Sep", "Okt", "Nov", "Des",
+    )
+    val month = parts[1].toIntOrNull()?.minus(1)?.let(months::getOrNull) ?: return date
+    return "${parts[2].toIntOrNull() ?: parts[2]} $month ${parts[0]}"
+}
+
+@Composable
+private fun CaptchaDialog(controller: LoginController) {
     val state = controller.state
+    val context = LocalContext.current
+    val focusRequester = remember { FocusRequester() }
     var code by remember { mutableStateOf("") }
 
+    LaunchedEffect(Unit) { focusRequester.requestFocus() }
+
     AlertDialog(
-        onDismissRequest = { controller.dismissCaptcha() },
+        onDismissRequest = { if (!state.loading) controller.dismissCaptcha() },
         title = { Text("Kode captcha") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -364,101 +579,152 @@ private fun CaptchaDialog(controller: LoginController, context: Context) {
                         bitmap = bitmap,
                         contentDescription = "Gambar captcha",
                         contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxWidth().height(80.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(96.dp),
                     )
                 }
                 if (state.captchaError) {
-                    Text("Kode salah, coba lagi.", color = MaterialTheme.colorScheme.error)
+                    Text(
+                        "Kode salah, coba lagi.",
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                 }
                 OutlinedTextField(
                     value = code,
                     onValueChange = { code = it },
                     label = { Text("Kode captcha") },
                     singleLine = true,
+                    enabled = !state.loading,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(
+                        onDone = { controller.submitCaptcha(context, code) },
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(focusRequester),
                 )
             }
         },
         confirmButton = {
-            TextButton(onClick = { controller.submitCaptcha(context, code) }) {
-                Text("Kirim")
-            }
+            TextButton(
+                onClick = { controller.submitCaptcha(context, code) },
+                enabled = code.isNotBlank() && !state.loading,
+            ) { Text("Kirim") }
         },
         dismissButton = {
-            TextButton(onClick = { controller.dismissCaptcha() }) {
-                Text("Batal")
-            }
+            TextButton(
+                onClick = { controller.dismissCaptcha() },
+                enabled = !state.loading,
+            ) { Text("Batal") }
         },
     )
 }
 
 @Composable
-private fun VerifyDialog(
-    controller: LoginController,
-    context: Context,
-    options: List<Int>,
-) {
+private fun VerifyDialog(controller: LoginController, options: List<Int>) {
+    val state = controller.state
+    val context = LocalContext.current
+
     AlertDialog(
-        onDismissRequest = { controller.dismissVerify() },
+        onDismissRequest = { if (!state.loading) controller.dismissVerify() },
         title = { Text("Verifikasi 2 langkah") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Pilih metode verifikasi:")
-                options.forEach { option ->
-                    val label = when (option) {
-                        4 -> "SMS ke HP"
-                        8 -> "Email"
-                        else -> "Metode $option"
-                    }
-                    OutlinedButton(
-                        onClick = { controller.chooseVerify(context, option) },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(label)
-                    }
-                }
                 if (options.isEmpty()) {
                     Text("Tidak ada metode verifikasi yang didukung.")
+                } else {
+                    Text("Pilih metode untuk menerima kode:")
+                    options.forEach { option ->
+                        val label = when (option) {
+                            4 -> "SMS ke HP"
+                            8 -> "Email"
+                            else -> "Metode $option"
+                        }
+                        TextButton(
+                            onClick = { controller.chooseVerify(context, option) },
+                            enabled = !state.loading,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(label)
+                        }
+                    }
                 }
             }
         },
         confirmButton = {},
         dismissButton = {
-            TextButton(onClick = { controller.dismissVerify() }) {
-                Text("Batal")
-            }
+            TextButton(
+                onClick = { controller.dismissVerify() },
+                enabled = !state.loading,
+            ) { Text("Batal") }
         },
     )
 }
 
 @Composable
-private fun CodeDialog(controller: LoginController, context: Context) {
+private fun CodeDialog(controller: LoginController) {
     val state = controller.state
+    val context = LocalContext.current
+    val focusRequester = remember { FocusRequester() }
     var code by remember { mutableStateOf("") }
+    var seconds by remember { mutableIntStateOf(state.remaining ?: 0) }
     val label = if (state.addressType == "EM") "email" else "HP"
 
+    LaunchedEffect(Unit) { focusRequester.requestFocus() }
+    LaunchedEffect(state.remaining) {
+        seconds = state.remaining ?: 0
+        while (seconds > 0) {
+            delay(1000)
+            seconds--
+        }
+    }
+
     AlertDialog(
-        onDismissRequest = { controller.dismissCode() },
+        onDismissRequest = { if (!state.loading) controller.dismissCode() },
         title = { Text("Kode verifikasi") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Masukkan kode yang dikirim ke $label.")
+                state.error?.let {
+                    Text(
+                        it,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
                 OutlinedTextField(
                     value = code,
                     onValueChange = { code = it },
                     label = { Text("Kode") },
                     singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    enabled = !state.loading,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Number,
+                        imeAction = ImeAction.Done,
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onDone = { controller.submitVerifyCode(context, code) },
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(focusRequester),
                 )
             }
         },
         confirmButton = {
-            TextButton(onClick = { controller.submitVerifyCode(context, code) }) {
-                Text("Kirim")
-            }
+            TextButton(
+                onClick = { controller.submitVerifyCode(context, code) },
+                enabled = code.isNotBlank() && !state.loading,
+            ) { Text("Kirim") }
         },
         dismissButton = {
-            TextButton(onClick = { controller.resendCode(context) }) {
-                Text("Kirim ulang")
+            TextButton(
+                onClick = { controller.resendCode(context) },
+                enabled = seconds <= 0 && !state.loading,
+            ) {
+                Text(if (seconds > 0) "Kirim ulang (${seconds}s)" else "Kirim ulang")
             }
         },
     )

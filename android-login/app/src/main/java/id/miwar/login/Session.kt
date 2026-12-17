@@ -3,6 +3,7 @@ package id.miwar.login
 import android.content.Context
 import android.content.SharedPreferences
 import android.util.Base64
+import androidx.core.content.edit
 import org.json.JSONObject
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -23,11 +24,11 @@ object SessionPrefs {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
     fun save(context: Context, session: PassTokenSession) {
-        prefs(context).edit()
-            .putString(USER_ID, session.userId)
-            .putString(PASS_TOKEN, session.passToken)
-            .putString(DEVICE_ID, session.deviceId)
-            .apply()
+        prefs(context).edit {
+            putString(USER_ID, session.userId)
+            putString(PASS_TOKEN, session.passToken)
+            putString(DEVICE_ID, session.deviceId)
+        }
     }
 
     fun load(context: Context): PassTokenSession? {
@@ -40,11 +41,11 @@ object SessionPrefs {
 
     /** Hapus sesi Mi saja; login klien tetap tersimpan. */
     fun clear(context: Context) {
-        prefs(context).edit()
-            .remove(USER_ID)
-            .remove(PASS_TOKEN)
-            .remove(DEVICE_ID)
-            .apply()
+        prefs(context).edit {
+            remove(USER_ID)
+            remove(PASS_TOKEN)
+            remove(DEVICE_ID)
+        }
     }
 
     fun authToken(context: Context): String =
@@ -54,17 +55,17 @@ object SessionPrefs {
         prefs(context).getString(CLIENT_EMAIL, "").orEmpty()
 
     fun saveAuth(context: Context, token: String, email: String) {
-        prefs(context).edit()
-            .putString(AUTH_TOKEN, token)
-            .putString(CLIENT_EMAIL, email)
-            .apply()
+        prefs(context).edit {
+            putString(AUTH_TOKEN, token)
+            putString(CLIENT_EMAIL, email)
+        }
     }
 
     fun clearAuth(context: Context) {
-        prefs(context).edit()
-            .remove(AUTH_TOKEN)
-            .remove(CLIENT_EMAIL)
-            .apply()
+        prefs(context).edit {
+            remove(AUTH_TOKEN)
+            remove(CLIENT_EMAIL)
+        }
     }
 }
 

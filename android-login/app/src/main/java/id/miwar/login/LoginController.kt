@@ -22,6 +22,7 @@ data class ClientAccount(
     val xiaomiUserId: String?,
     val lastStatus: String?,
     val lastMessage: String?,
+    val warDate: String? = null,
 )
 
 data class LoginUiState(
@@ -96,6 +97,8 @@ class LoginController(private val scope: CoroutineScope) {
                                     ?.takeIf { it.isNotEmpty() },
                                 lastMessage = last?.optString("message")
                                     ?.takeIf { it.isNotEmpty() },
+                                warDate = last?.optString("war_date")
+                                    ?.takeIf { it.isNotEmpty() },
                             ),
                         )
                     }
@@ -120,6 +123,10 @@ class LoginController(private val scope: CoroutineScope) {
     fun startWar(label: String) {
         val current = state
         if (current.authToken.isBlank()) {
+            return
+        }
+        if (current.credits <= 0) {
+            state = current.copy(error = "Saldo credit habis. Hubungi admin untuk menambah credit.")
             return
         }
         state = current.copy(
@@ -151,16 +158,26 @@ class LoginController(private val scope: CoroutineScope) {
 
     private suspend fun authorizedCall(token: String, path: String, body: String?): String =
         withContext(Dispatchers.IO) {
-            val builder = Request.Builder()
-                .url("$SERVER_URL$path")
-                .header("Authorization", "Bearer $token")
-            val request = if (body == null) {
-                builder.get().build()
-            } else {
-                builder.post(body.toRequestBody("application/json".toMediaType())).build()
+            try {
+                val builder = Request.Builder()
+                    .url("$SERVER_URL$path")
+                    .header("Authorization", "Bearer $token")
+                val request = if (body == null) {
+                    builder.get().build()
+                } else {
+                    builder.post(body.toRequestBody("application/json".toMediaType())).build()
+                }
+                http.newCall(request).execute().use { it.body?.string().orEmpty() }
+            } catch (_: Exception) {
+                // Jaringan gagal: pemanggil menampilkan pesan "tidak ada respons".
+                ""
             }
-            http.newCall(request).execute().use { it.body?.string().orEmpty() }
         }
+
+    /** Hapus pesan yang sudah ditampilkan, supaya tidak muncul lagi saat recompose. */
+    fun clearMessage() {
+        state = state.copy(status = null, error = null)
+    }
 
     fun updateAuthEmail(value: String) {
         state = state.copy(authEmail = value)
@@ -195,15 +212,19 @@ class LoginController(private val scope: CoroutineScope) {
         scope.launch {
             val endpoint = if (current.registerMode) "/v1/auth/register" else "/v1/auth/login"
             val response = withContext(Dispatchers.IO) {
-                val body = JSONObject()
-                    .put("email", email)
-                    .put("password", current.authPassword)
-                    .toString()
-                val request = Request.Builder()
-                    .url("$SERVER_URL$endpoint")
-                    .post(body.toRequestBody("application/json".toMediaType()))
-                    .build()
-                http.newCall(request).execute().use { it.body?.string().orEmpty() }
+                try {
+                    val body = JSONObject()
+                        .put("email", email)
+                        .put("password", current.authPassword)
+                        .toString()
+                    val request = Request.Builder()
+                        .url("$SERVER_URL$endpoint")
+                        .post(body.toRequestBody("application/json".toMediaType()))
+                        .build()
+                    http.newCall(request).execute().use { it.body?.string().orEmpty() }
+                } catch (_: Exception) {
+                    ""
+                }
             }
             val result = try {
                 JSONObject(response)
@@ -391,21 +412,17 @@ class LoginController(private val scope: CoroutineScope) {
                 captcha = decode(event.image),
                 captchaError = event.error,
                 captchaPurpose = event.purpose,
-                status = if (event.purpose == CaptchaPurpose.LOGIN) {
-                    "Masukkan kode captcha login."
-                } else {
-                    "Masukkan kode captcha untuk mengirim kode verifikasi."
-                },
+                status = null,
             )
             is AuthEvent.Verify -> state = state.copy(
                 verifyOptions = event.options,
-                status = "Pilih metode verifikasi.",
+                status = null,
             )
             is AuthEvent.CodeSent -> state = state.copy(
                 codeSent = true,
                 addressType = event.addressType,
                 remaining = event.remaining,
-                status = "Kode dikirim ke ${if (event.addressType == "EM") "email" else "HP"}.",
+                status = null,
             )
             is AuthEvent.WrongCode -> state = state.copy(error = event.message)
             is AuthEvent.Error -> state = state.copy(error = event.message, status = null)

@@ -42,4 +42,4 @@ Health check tersedia di `GET /healthz`.
   `docker run --rm -v miwar-data:/data -v "$PWD":/backup debian tar czf /backup/miwar-data.tgz /data`.
 - Update: `git pull && docker compose -f deploy/docker/compose.yml up -d --build`.
 - Satu container per database; jangan menjalankan dua instance dengan volume sama.
-- APK login tetap di HP; sesi diimpor lewat bot.
+- APK login tetap di HP; sesi dan service token dikirim lewat API `/v1/session` (bearer token akun klien).
