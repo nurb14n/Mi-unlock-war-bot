@@ -160,9 +160,9 @@ pub enum PaymentProvider {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SecurityConfig {
-    /// Kosong berarti semua user ditolak.
+    /// Legacy: dipertahankan agar config lama tetap valid. Bot hanya melayani admin.
     pub allowed_user_ids: Vec<i64>,
-    /// Boleh memakai perintah admin.
+    /// Satu-satunya pengguna bot Telegram (admin).
     pub admin_user_ids: Vec<i64>,
 }
 
