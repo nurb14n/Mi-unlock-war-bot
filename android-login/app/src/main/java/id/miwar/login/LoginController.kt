@@ -40,6 +40,7 @@ data class LoginUiState(
     val status: String? = null,
     val error: String? = null,
     val session: PassTokenSession? = null,
+    val accountHint: String = "",
     val captcha: ImageBitmap? = null,
     val captchaError: Boolean = false,
     val captchaPurpose: CaptchaPurpose? = null,
@@ -62,6 +63,7 @@ class LoginController(private val scope: CoroutineScope) {
             authToken = SessionPrefs.authToken(context),
             email = SessionPrefs.clientEmail(context),
             session = SessionPrefs.load(context),
+            accountHint = SessionPrefs.accountHint(context),
         )
         if (state.authToken.isNotEmpty()) {
             refreshDashboard()
@@ -177,6 +179,53 @@ class LoginController(private val scope: CoroutineScope) {
     /** Hapus pesan yang sudah ditampilkan, supaya tidak muncul lagi saat recompose. */
     fun clearMessage() {
         state = state.copy(status = null, error = null)
+    }
+
+    /** Aksi kelola akun Mi (rename/hapus) ke server lalu segarkan dashboard. */
+    private fun submitAccountAction(progress: String, path: String, body: JSONObject) {
+        val current = state
+        if (current.authToken.isBlank()) return
+        state = current.copy(dashboardLoading = true, error = null, status = progress)
+        scope.launch {
+            val response = authorizedCall(current.authToken, path, body.toString())
+            val result = try {
+                JSONObject(response)
+            } catch (_: Exception) {
+                null
+            }
+            val ok = result?.optBoolean("ok") == true
+            val message = result?.optString("message").orEmpty()
+                .ifEmpty { response.ifEmpty { "Tidak ada respons server." } }
+            state = state.copy(
+                dashboardLoading = false,
+                status = if (ok) message else null,
+                error = if (ok) null else message,
+            )
+            if (ok) {
+                refreshDashboard()
+            }
+        }
+    }
+
+    fun renameAccount(label: String, newLabel: String) {
+        val name = newLabel.trim()
+        if (name.isEmpty()) {
+            state = state.copy(error = "Nama akun tidak boleh kosong.")
+            return
+        }
+        submitAccountAction(
+            "Mengganti nama akun...",
+            "/v1/account/rename",
+            JSONObject().put("label", label).put("name", name),
+        )
+    }
+
+    fun removeAccount(label: String) {
+        submitAccountAction(
+            "Menghapus akun...",
+            "/v1/account/remove",
+            JSONObject().put("label", label),
+        )
     }
 
     fun updateAuthEmail(value: String) {
@@ -345,7 +394,7 @@ class LoginController(private val scope: CoroutineScope) {
     fun logout(context: Context) {
         SessionPrefs.clear(context)
         auth.reset()
-        state = state.copy(session = null)
+        state = state.copy(session = null, accountHint = "", username = "", password = "")
     }
 
     fun send() {
@@ -369,6 +418,7 @@ class LoginController(private val scope: CoroutineScope) {
                 current.authToken,
                 session,
                 service?.cookies ?: emptyMap(),
+                current.accountHint,
             )
 
             state = state.copy(status = "Mengirim sesi ke server...")
@@ -402,8 +452,10 @@ class LoginController(private val scope: CoroutineScope) {
         when (event) {
             is AuthEvent.Done -> {
                 SessionPrefs.save(context, event.session)
+                SessionPrefs.saveHint(context, state.username.trim())
                 state = state.copy(
                     session = event.session,
+                    accountHint = state.username.trim(),
                     status = "Akun Mi terhubung.",
                     error = null,
                 )

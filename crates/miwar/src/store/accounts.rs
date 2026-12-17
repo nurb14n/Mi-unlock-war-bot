@@ -98,6 +98,28 @@ impl Db {
         Ok(result.rows_affected() > 0)
     }
 
+    /// Ganti label akun. `false` jika label lama tidak ditemukan.
+    pub async fn rename_account(
+        &self,
+        tg_user_id: i64,
+        label: &str,
+        new_label: &str,
+    ) -> Result<bool, StoreError> {
+        let result =
+            sqlx::query("UPDATE mi_accounts SET label = ? WHERE tg_user_id = ? AND label = ?")
+                .bind(new_label)
+                .bind(tg_user_id)
+                .bind(label)
+                .execute(self.pool())
+                .await;
+
+        match result {
+            Ok(result) => Ok(result.rows_affected() > 0),
+            Err(error) if is_unique_violation(&error) => Err(StoreError::DuplicateLabel),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     pub async fn set_account_identity(
         &self,
         account_id: i64,
@@ -198,6 +220,22 @@ mod tests {
         db.add_account(user, "utama").await.unwrap();
         assert!(matches!(
             db.add_account(user, "utama").await,
+            Err(StoreError::DuplicateLabel)
+        ));
+    }
+
+    #[tokio::test]
+    async fn rename_account_reports_missing_and_duplicate() {
+        let db = test_db().await;
+        let user = test_user(&db, 42).await;
+        db.add_account(user, "utama").await.unwrap();
+        db.add_account(user, "cadangan").await.unwrap();
+
+        assert!(db.rename_account(user, "utama", "baru").await.unwrap());
+        assert!(db.account_by_label(user, "baru").await.unwrap().is_some());
+        assert!(!db.rename_account(user, "utama", "x").await.unwrap());
+        assert!(matches!(
+            db.rename_account(user, "baru", "cadangan").await,
             Err(StoreError::DuplicateLabel)
         ));
     }

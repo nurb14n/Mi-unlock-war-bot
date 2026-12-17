@@ -89,6 +89,20 @@ impl Db {
         .await
     }
 
+    /// Jumlah war yang masih berjalan untuk satu akun.
+    pub async fn count_active_war_runs_for_account(
+        &self,
+        account_id: i64,
+    ) -> Result<i64, sqlx::Error> {
+        sqlx::query_scalar(
+            "SELECT COUNT(*) FROM war_runs
+             WHERE account_id = ? AND status IN ('reserved', 'sent', 'unknown')",
+        )
+        .bind(account_id)
+        .fetch_one(self.pool())
+        .await
+    }
+
     pub async fn war_run(
         &self,
         account_id: i64,

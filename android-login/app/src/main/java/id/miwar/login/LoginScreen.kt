@@ -393,6 +393,8 @@ private fun ConnectedCard(controller: LoginController) {
 private fun DashboardCard(controller: LoginController) {
     val state = controller.state
     var warTarget by remember { mutableStateOf<String?>(null) }
+    var renameTarget by remember { mutableStateOf<ClientAccount?>(null) }
+    var deleteTarget by remember { mutableStateOf<ClientAccount?>(null) }
 
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(
@@ -446,6 +448,8 @@ private fun DashboardCard(controller: LoginController) {
                     canWar = state.credits > 0,
                     busy = state.dashboardLoading,
                     onWar = { warTarget = account.label },
+                    onRename = { renameTarget = account },
+                    onDelete = { deleteTarget = account },
                 )
             }
 
@@ -475,6 +479,67 @@ private fun DashboardCard(controller: LoginController) {
             },
         )
     }
+
+    renameTarget?.let { account ->
+        var name by remember(account.label) { mutableStateOf(account.label) }
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            title = { Text("Ganti nama akun") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        label = { Text("Nama akun") },
+                        singleLine = true,
+                    )
+                    Text(
+                        "Maksimal 32 karakter. Kirim ulang sesi Mi akan menyinkronkan label dengan email/HP/ID akun.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val target = account.label
+                        renameTarget = null
+                        controller.renameAccount(target, name)
+                    },
+                    enabled = name.isNotBlank() && name.trim() != account.label,
+                ) { Text("Simpan") }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameTarget = null }) { Text("Batal") }
+            },
+        )
+    }
+
+    deleteTarget?.let { account ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            title = { Text("Hapus akun") },
+            text = {
+                Text(
+                    "Hapus akun \"${account.label}\"? Sesi tersimpan dan riwayat war akun ini ikut terhapus. " +
+                        "Akun Mi bisa ditautkan ulang nanti.",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val target = account.label
+                        deleteTarget = null
+                        controller.removeAccount(target)
+                    },
+                ) { Text("Hapus", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteTarget = null }) { Text("Batal") }
+            },
+        )
+    }
 }
 
 @Composable
@@ -483,6 +548,8 @@ private fun AccountRow(
     canWar: Boolean,
     busy: Boolean,
     onWar: () -> Unit,
+    onRename: () -> Unit,
+    onDelete: () -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -496,6 +563,24 @@ private fun AccountRow(
             }
             Button(onClick = onWar, enabled = !busy && canWar) {
                 Text("War")
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            TextButton(
+                onClick = onRename,
+                enabled = !busy,
+                contentPadding = PaddingValues(horizontal = 8.dp),
+            ) { Text("Ganti nama", style = MaterialTheme.typography.labelMedium) }
+            TextButton(
+                onClick = onDelete,
+                enabled = !busy,
+                contentPadding = PaddingValues(horizontal = 8.dp),
+            ) {
+                Text(
+                    "Hapus",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.error,
+                )
             }
         }
         account.lastStatus?.let { status ->

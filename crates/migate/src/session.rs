@@ -61,6 +61,9 @@ pub struct LoginBundle {
     pub service_cookies: HashMap<String, String>,
     #[serde(default)]
     pub service_obtained_at_ms: i64,
+    /// Petunjuk label dari HP: email/nomor HP yang dipakai login Mi.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_hint: Option<String>,
 }
 
 impl LoginBundle {
@@ -323,6 +326,7 @@ mod tests {
                 "svc-secret".to_string(),
             )]),
             service_obtained_at_ms: 123,
+            account_hint: Some("user@example.com".to_string()),
         };
         let payload = SessionCipher::new(&[5u8; 32]).encrypt(&bundle).unwrap();
         let decoded: LoginBundle = SessionCipher::new(&[5u8; 32]).decrypt(&payload).unwrap();

@@ -107,6 +107,15 @@ pub async fn import_session(
         }
     };
 
+    // Label otomatis dari HP: email/nomor HP/ID yang dipakai login Mi.
+    let fallback: String = format!("mi-{}", session.user_id).chars().take(32).collect();
+    let hint_label: Option<String> = bundle
+        .account_hint
+        .as_deref()
+        .map(str::trim)
+        .filter(|hint| !hint.is_empty())
+        .map(|hint| hint.chars().take(32).collect());
+
     let account = match account {
         Some(account) => account,
         None => {
@@ -115,7 +124,17 @@ pub async fn import_session(
             if count >= i64::from(state.config.limits.max_accounts_per_user) {
                 return Ok(SessionImport::AccountLimit);
             }
-            let label: String = format!("mi-{}", session.user_id).chars().take(32).collect();
+            let preferred = hint_label.clone().unwrap_or_else(|| fallback.clone());
+            // Jangan menempel ke akun lain yang kebetulan berlabel sama.
+            let label = match state.db.account_by_label(user_id, &preferred).await? {
+                Some(existing)
+                    if existing.xiaomi_user_id.is_some()
+                        && existing.xiaomi_user_id.as_deref() != Some(session.user_id.as_str()) =>
+                {
+                    fallback
+                }
+                _ => preferred,
+            };
             match state.db.account_by_label(user_id, &label).await? {
                 Some(account) => account,
                 None => {
@@ -140,6 +159,23 @@ pub async fn import_session(
                 existing: existing.clone(),
                 incoming: session.user_id,
             });
+        }
+    }
+
+    // Label mengikuti identitas Mi terbaru (email/HP/ID), kecuali bentrok.
+    let mut account = account;
+    if let Some(preferred) = &hint_label {
+        if &account.label != preferred {
+            match state
+                .db
+                .rename_account(user_id, &account.label, preferred)
+                .await
+            {
+                Ok(true) => account.label = preferred.clone(),
+                Ok(false) => {}
+                Err(StoreError::DuplicateLabel) => {}
+                Err(error) => return Err(error),
+            }
         }
     }
 
@@ -191,6 +227,7 @@ mod tests {
                 "svc".to_string(),
             )]),
             service_obtained_at_ms: 1,
+            account_hint: None,
         }
     }
 
@@ -256,6 +293,82 @@ mod tests {
             .await
             .unwrap(),
             SessionImport::CannotDecrypt
+        );
+    }
+
+    #[tokio::test]
+    async fn uses_account_hint_as_auto_label_with_fallback() {
+        let db = crate::store::test_db().await;
+        let user = crate::store::test_user(&db, 42).await;
+        let temp = TempDir::new();
+        let state = AppState::for_test(db.clone(), temp.path());
+        let key = [3u8; 32];
+
+        let mut first = bundle();
+        first.account_hint = Some("user@example.com".to_string());
+        let payload = STANDARD.encode(SessionCipher::new(&key).encrypt(&first).unwrap());
+        let outcome = import_session(&state, &key, 42, None, &payload)
+            .await
+            .unwrap();
+        assert!(matches!(outcome, SessionImport::Imported { .. }));
+        assert!(
+            db.account_by_label(user, "user@example.com")
+                .await
+                .unwrap()
+                .is_some()
+        );
+
+        // Hint yang sudah dipakai akun Mi lain jatuh ke label mi-<id>.
+        let mut other = bundle();
+        other.session.user_id = "xiaomi-2".to_string();
+        other.account_hint = Some("user@example.com".to_string());
+        let payload = STANDARD.encode(SessionCipher::new(&key).encrypt(&other).unwrap());
+        let outcome = import_session(&state, &key, 42, None, &payload)
+            .await
+            .unwrap();
+        assert!(matches!(outcome, SessionImport::Imported { .. }));
+        assert!(
+            db.account_by_label(user, "mi-xiaomi-2")
+                .await
+                .unwrap()
+                .is_some()
+        );
+
+        // Hint kosong juga jatuh ke label mi-<id>.
+        let mut third = bundle();
+        third.session.user_id = "xiaomi-3".to_string();
+        third.account_hint = Some("   ".to_string());
+        let payload = STANDARD.encode(SessionCipher::new(&key).encrypt(&third).unwrap());
+        let outcome = import_session(&state, &key, 42, None, &payload)
+            .await
+            .unwrap();
+        assert!(matches!(outcome, SessionImport::Imported { .. }));
+        assert!(
+            db.account_by_label(user, "mi-xiaomi-3")
+                .await
+                .unwrap()
+                .is_some()
+        );
+
+        // Kirim ulang akun lama dengan hint berbeda: label ikut diperbarui.
+        let mut renamed = bundle();
+        renamed.account_hint = Some("baru@example.com".to_string());
+        let payload = STANDARD.encode(SessionCipher::new(&key).encrypt(&renamed).unwrap());
+        let outcome = import_session(&state, &key, 42, None, &payload)
+            .await
+            .unwrap();
+        assert!(matches!(outcome, SessionImport::Imported { .. }));
+        assert!(
+            db.account_by_label(user, "baru@example.com")
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            db.account_by_label(user, "user@example.com")
+                .await
+                .unwrap()
+                .is_none()
         );
     }
 }

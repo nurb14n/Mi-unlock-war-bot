@@ -39,6 +39,8 @@ pub async fn serve(bind: &str, app: Arc<AppState>, bot: Bot) -> Result<()> {
         .route("/v1/session", post(session_upload))
         .route("/v1/me", get(me))
         .route("/v1/war", post(start_war))
+        .route("/v1/account/rename", post(rename_account))
+        .route("/v1/account/remove", post(remove_account))
         .with_state(WebhookState { app, bot });
 
     let listener = tokio::net::TcpListener::bind(bind).await?;
@@ -328,6 +330,32 @@ struct WarResponse {
     message: String,
 }
 
+#[derive(Debug, Deserialize)]
+struct AccountRenameRequest {
+    label: String,
+    name: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct AccountRequest {
+    label: String,
+}
+
+#[derive(Debug, Serialize)]
+struct AccountResponse {
+    ok: bool,
+    message: String,
+}
+
+impl AccountResponse {
+    fn new(ok: bool, message: impl Into<String>) -> Self {
+        Self {
+            ok,
+            message: message.into(),
+        }
+    }
+}
+
 async fn client_user(state: &WebhookState, headers: &HeaderMap) -> Result<Option<i64>, String> {
     let Some(token) = bearer(headers) else {
         return Ok(None);
@@ -462,6 +490,100 @@ async fn start_war(
     }
 }
 
+/// Ganti nama (label) akun Mi milik klien yang sedang login.
+async fn rename_account(
+    State(state): State<WebhookState>,
+    headers: HeaderMap,
+    Json(request): Json<AccountRenameRequest>,
+) -> Json<AccountResponse> {
+    let user_id = match client_user(&state, &headers).await {
+        Ok(Some(user_id)) => user_id,
+        Ok(None) => return Json(AccountResponse::new(false, "Login diperlukan.")),
+        Err(message) => return Json(AccountResponse::new(false, message)),
+    };
+    let label = request.label.trim();
+    let name = request.name.trim();
+    if name.is_empty() || name.chars().count() > 32 {
+        return Json(AccountResponse::new(
+            false,
+            "Nama akun harus 1-32 karakter.",
+        ));
+    }
+
+    match state.app.db.rename_account(user_id, label, name).await {
+        Ok(true) => Json(AccountResponse::new(true, "Nama akun diganti.")),
+        Ok(false) => Json(AccountResponse::new(false, "Akun tidak ditemukan.")),
+        Err(crate::store::StoreError::DuplicateLabel) => {
+            Json(AccountResponse::new(false, "Nama akun sudah dipakai."))
+        }
+        Err(error) => Json(AccountResponse::new(
+            false,
+            format!("Gagal mengganti nama: {error}"),
+        )),
+    }
+}
+
+/// Hapus akun Mi milik klien beserta sesi tersimpannya.
+///
+/// Ditolak jika masih ada war aktif; riwayat war ikut terhapus lewat cascade.
+async fn remove_account(
+    State(state): State<WebhookState>,
+    headers: HeaderMap,
+    Json(request): Json<AccountRequest>,
+) -> Json<AccountResponse> {
+    let user_id = match client_user(&state, &headers).await {
+        Ok(Some(user_id)) => user_id,
+        Ok(None) => return Json(AccountResponse::new(false, "Login diperlukan.")),
+        Err(message) => return Json(AccountResponse::new(false, message)),
+    };
+    let label = request.label.trim();
+    let Some(account) = state
+        .app
+        .db
+        .account_by_label(user_id, label)
+        .await
+        .ok()
+        .flatten()
+    else {
+        return Json(AccountResponse::new(false, "Akun tidak ditemukan."));
+    };
+
+    match state
+        .app
+        .db
+        .count_active_war_runs_for_account(account.id)
+        .await
+    {
+        Ok(active) if active > 0 => {
+            return Json(AccountResponse::new(
+                false,
+                "Masih ada war aktif untuk akun ini. Tunggu war selesai.",
+            ));
+        }
+        Ok(_) => {}
+        Err(error) => {
+            return Json(AccountResponse::new(
+                false,
+                format!("Gagal memeriksa war aktif: {error}"),
+            ));
+        }
+    }
+
+    match state.app.db.remove_account(user_id, label).await {
+        Ok(true) => {
+            if let Err(error) = state.app.sessions.remove(&account.id.to_string()) {
+                tracing::warn!("gagal menghapus sesi akun {}: {error}", account.id);
+            }
+            Json(AccountResponse::new(true, "Akun Mi dihapus."))
+        }
+        Ok(false) => Json(AccountResponse::new(false, "Akun tidak ditemukan.")),
+        Err(error) => Json(AccountResponse::new(
+            false,
+            format!("Gagal menghapus akun: {error}"),
+        )),
+    }
+}
+
 async fn process(state: &WebhookState, body: &MidtransBody) -> Result<()> {
     let order_id = body_string(body, "order_id");
     if order_id.is_empty() {
@@ -573,6 +695,7 @@ mod tests {
             },
             service_cookies: std::collections::HashMap::new(),
             service_obtained_at_ms: 1,
+            account_hint: None,
         };
         let payload = STANDARD.encode(SessionCipher::new(&key).encrypt(&bundle).unwrap());
 
@@ -602,5 +725,106 @@ mod tests {
                 .is_some()
         );
         assert_eq!(db.list_accounts(user_id).await.unwrap().len(), 1);
+    }
+
+    fn auth_headers(token: &str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(AUTHORIZATION, format!("Bearer {token}").parse().unwrap());
+        headers
+    }
+
+    async fn client_fixture(label: &str) -> (crate::store::Db, i64, String, WebhookState, TempDir) {
+        let db = crate::store::test_db().await;
+        let user_id = db.create_client("klien@example.com", "hash").await.unwrap();
+        let token = "token-kelola";
+        db.create_client_session(
+            user_id,
+            &crate::client_auth::hash_token(token),
+            crate::store::now_ms() + crate::client_auth::SESSION_TTL_MS,
+        )
+        .await
+        .unwrap();
+        db.add_account(user_id, label).await.unwrap();
+        let temp = TempDir::new();
+        let state = WebhookState {
+            app: Arc::new(AppState::for_test(db.clone(), temp.path())),
+            bot: Bot::new("123:test"),
+        };
+        (db, user_id, token.to_string(), state, temp)
+    }
+
+    #[tokio::test]
+    async fn account_rename_and_remove_via_bearer() {
+        let (db, user_id, token, state, _temp) = client_fixture("lama").await;
+
+        let Json(response) = rename_account(
+            State(state.clone()),
+            auth_headers(&token),
+            Json(AccountRenameRequest {
+                label: "lama".into(),
+                name: "baru".into(),
+            }),
+        )
+        .await;
+        assert!(response.ok, "{}", response.message);
+        assert!(
+            db.account_by_label(user_id, "baru")
+                .await
+                .unwrap()
+                .is_some()
+        );
+
+        let Json(response) = remove_account(
+            State(state.clone()),
+            auth_headers(&token),
+            Json(AccountRequest {
+                label: "baru".into(),
+            }),
+        )
+        .await;
+        assert!(response.ok, "{}", response.message);
+        assert!(
+            db.account_by_label(user_id, "baru")
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn account_remove_is_refused_while_war_is_active() {
+        let (db, user_id, token, state, _temp) = client_fixture("utama").await;
+        let account = db
+            .account_by_label(user_id, "utama")
+            .await
+            .unwrap()
+            .unwrap();
+        let run = db
+            .upsert_war_run(account.id, "2026-12-18", 0, 1)
+            .await
+            .unwrap();
+        db.transition_war_run(
+            run,
+            miwar_core::credit::WarStatus::Scheduled,
+            miwar_core::credit::WarStatus::Reserved,
+        )
+        .await
+        .unwrap();
+
+        let Json(response) = remove_account(
+            State(state.clone()),
+            auth_headers(&token),
+            Json(AccountRequest {
+                label: "utama".into(),
+            }),
+        )
+        .await;
+        assert!(!response.ok);
+        assert!(
+            db.account_by_label(user_id, "utama")
+                .await
+                .unwrap()
+                .is_some()
+        );
     }
 }

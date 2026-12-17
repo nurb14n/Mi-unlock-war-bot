@@ -19,6 +19,7 @@ object SessionPrefs {
     private const val DEVICE_ID = "device_id"
     private const val AUTH_TOKEN = "auth_token"
     private const val CLIENT_EMAIL = "client_email"
+    private const val ACCOUNT_HINT = "account_hint"
 
     private fun prefs(context: Context): SharedPreferences =
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -45,8 +46,17 @@ object SessionPrefs {
             remove(USER_ID)
             remove(PASS_TOKEN)
             remove(DEVICE_ID)
+            remove(ACCOUNT_HINT)
         }
     }
+
+    /** Email/nomor HP yang dipakai login Mi, untuk label akun di server. */
+    fun saveHint(context: Context, hint: String) {
+        prefs(context).edit { putString(ACCOUNT_HINT, hint) }
+    }
+
+    fun accountHint(context: Context): String =
+        prefs(context).getString(ACCOUNT_HINT, "").orEmpty()
 
     fun authToken(context: Context): String =
         prefs(context).getString(AUTH_TOKEN, "").orEmpty()
@@ -89,6 +99,7 @@ object SessionCrypto {
         pairingCode: String,
         session: PassTokenSession,
         serviceCookies: Map<String, String>,
+        accountHint: String = "",
     ): String {
         val normalized = normalizeCode(pairingCode)
         require(normalized.length > PAIR_ID_LENGTH) { "Kode pairing tidak valid" }
@@ -102,6 +113,9 @@ object SessionCrypto {
             .put("session", sessionJson)
             .put("service_cookies", JSONObject(serviceCookies))
             .put("service_obtained_at_ms", System.currentTimeMillis())
+        if (accountHint.isNotBlank()) {
+            bundle.put("account_hint", accountHint.trim())
+        }
 
         val key = MessageDigest.getInstance("SHA-256")
             .digest((KEY_CONTEXT + normalized).toByteArray())
