@@ -1,8 +1,5 @@
 target
 data
-android-login
-miapply
-micommunity
 .git
 .gitignore
 *.env

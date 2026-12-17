@@ -6,7 +6,7 @@ jadi tidak bentrok dengan layanan Mockara.
 ## Persiapan
 
 ```bash
-cd deploy/docker
+cd backend/deploy/docker
 cp miwar.env.example miwar.env
 chmod 600 miwar.env
 # isi TELOXIDE_TOKEN, MIWAR_SESSION_KEY, MIDTRANS_SERVER_KEY
@@ -16,8 +16,8 @@ chmod 600 miwar.env
 ## Build dan jalankan
 
 ```bash
-docker compose -f deploy/docker/compose.yml up -d --build
-docker compose -f deploy/docker/compose.yml logs -f
+docker compose -f backend/deploy/docker/compose.yml up -d --build
+docker compose -f backend/deploy/docker/compose.yml logs -f
 ```
 
 Build image membutuhkan ±2 GB RAM (kompilasi Rust). Jika VPS terbatas,
@@ -40,6 +40,6 @@ Health check tersedia di `GET /healthz`.
 
 - Data (SQLite + sesi) ada di volume `miwar-data`; backup dengan
   `docker run --rm -v miwar-data:/data -v "$PWD":/backup debian tar czf /backup/miwar-data.tgz /data`.
-- Update: `git pull && docker compose -f deploy/docker/compose.yml up -d --build`.
+- Update: `git pull && docker compose -f backend/deploy/docker/compose.yml up -d --build`.
 - Satu container per database; jangan menjalankan dua instance dengan volume sama.
 - APK login tetap di HP; sesi dan service token dikirim lewat API `/v1/session` (bearer token akun klien).

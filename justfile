@@ -1,17 +1,17 @@
 # Urutan verifikasi wajib sebelum commit.
 check:
-    cargo fmt --all --check
-    cargo clippy --workspace --all-targets -- -D warnings
-    cargo test --workspace
+    cargo fmt --manifest-path backend/Cargo.toml --all --check
+    cargo clippy --manifest-path backend/Cargo.toml --workspace --all-targets -- -D warnings
+    cargo test --manifest-path backend/Cargo.toml --workspace
 
 fmt:
-    cargo fmt --all
+    cargo fmt --manifest-path backend/Cargo.toml --all
 
 lint:
-    cargo clippy --workspace --all-targets -- -D warnings
+    cargo clippy --manifest-path backend/Cargo.toml --workspace --all-targets -- -D warnings
 
 test:
-    cargo test --workspace
+    cargo test --manifest-path backend/Cargo.toml --workspace
 
 run:
-    cargo run -p miwar --
+    cargo run --manifest-path backend/Cargo.toml -p miwar --

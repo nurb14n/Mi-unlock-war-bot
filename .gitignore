@@ -1,6 +1,8 @@
+/backend/target
 /target
 /dist
 /data
+/backend/data
 *.env
 miwar.toml
-deploy/termux/cloudflared.yml
+backend/deploy/termux/cloudflared.yml

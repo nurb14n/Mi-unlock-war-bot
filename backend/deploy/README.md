@@ -21,20 +21,20 @@ Untuk development di Termux (dengan `cloudflared`), lihat
 3. Pasang binary dan config:
    ```bash
    sudo install -m 755 target/release/miwar /usr/local/bin/miwar
-   sudo install -m 600 deploy/config.example.toml /etc/miwar/miwar.toml
-   sudo install -m 600 deploy/miwar.env.example /etc/miwar/miwar.env
+   sudo install -m 600 backend/deploy/config.example.toml /etc/miwar/miwar.toml
+   sudo install -m 600 backend/deploy/miwar.env.example /etc/miwar/miwar.env
    # isi token dan key, lalu:
    sudo chmod 600 /etc/miwar/miwar.env /etc/miwar/miwar.toml
    ```
    Set `data_dir = "/var/lib/miwar"` di config produksi.
 4. Pasang service:
    ```bash
-   sudo install -m 644 deploy/miwar.service /etc/systemd/system/miwar.service
+   sudo install -m 644 backend/deploy/miwar.service /etc/systemd/system/miwar.service
    sudo systemctl daemon-reload
    sudo systemctl enable --now miwar
    sudo journalctl -u miwar -f
    ```
-5. Webhook: pasang Caddy dengan `deploy/Caddyfile`, lalu isi **Payment Notification URL** di dashboard Midtrans ke `https://<domain>/v1/paymentNotification`.
+5. Webhook: pasang Caddy dengan `backend/deploy/Caddyfile`, lalu isi **Payment Notification URL** di dashboard Midtrans ke `https://<domain>/v1/paymentNotification`.
 
 ## Catatan
 

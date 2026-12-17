@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
     paths:
-      - "android-login/**"
+      - "app/**"
       - ".github/workflows/android.yml"
     tags:
       - "android/v*"
@@ -18,7 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: android-login
+        working-directory: app
 
     steps:
       - uses: actions/checkout@v4
@@ -31,7 +31,7 @@ jobs:
       - uses: android-actions/setup-android@v3
 
       - name: Install SDK
-        run: sdkmanager --install "platforms;android-36" "build-tools;36.0.0"
+        run: sdkmanager --install "platforms;android-37" "build-tools;36.0.0"
 
       - name: Version
         run: |
@@ -74,14 +74,14 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: miwar-login-apk
-          path: android-login/miwar-login-*.apk
+          path: app/miwar-login-*.apk
 
       - name: Release tag
         if: startsWith(github.ref, 'refs/tags/android/v')
         uses: softprops/action-gh-release@v2
         with:
           name: MiWar Login ${{ github.ref_name }}
-          files: android-login/miwar-login-*.apk
+          files: app/miwar-login-*.apk
           generate_release_notes: true
 
       - name: Rolling release (main)
@@ -91,5 +91,5 @@ jobs:
           tag_name: android-latest
           name: MiWar Login (latest)
           prerelease: true
-          files: android-login/miwar-login-*.apk
+          files: app/miwar-login-*.apk
           body: Build otomatis dari ${{ github.sha }}.

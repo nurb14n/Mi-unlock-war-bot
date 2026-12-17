@@ -11,6 +11,12 @@
 - [Apply](./miapply/README.md) A cli that automatically submits the Xiaomi bootloader unlock permission request
 - [Library](./micommunity/README.md) A Python library for interacting with Mi Community APIs.
 
+## Struktur repo
+
+- `app/` - aplikasi Android "Miunlock War" (Kotlin + Jetpack Compose Material 3)
+- `backend/` - server Rust (bot Telegram admin, API klien, war engine) dan artefak deploy di `backend/deploy/`
+- `miapply/`, `micommunity/` - paket Python lama, disimpan sebagai referensi
+
 ---
 
 

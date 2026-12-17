@@ -26,18 +26,18 @@ Hostname `mi.mockara.my.id` sudah diarahkan ke tunnel `mockara-vps`:
 cloudflared tunnel route dns 9a03527a-bc97-4521-b8f6-9cd7282eba78 mi.mockara.my.id
 ```
 
-Konfigurasi tunnel ada di `deploy/termux/cloudflared.yml` (gitignored), dibuat
+Konfigurasi tunnel ada di `backend/deploy/termux/cloudflared.yml` (gitignored), dibuat
 dari `cloudflared.yml.example`. Jangan mengubah `~/.cloudflared/config.yml`
 milik tunnel `mockara-backend` yang dipakai layanan Mockara.
 
 ## Menjalankan
 
 ```bash
-cp deploy/termux/env.example deploy/termux/dev.env
+cp backend/deploy/termux/env.example backend/deploy/termux/dev.env
 # isi TELOXIDE_TOKEN, MIDTRANS_SERVER_KEY, dan:
 #   MIWAR_SESSION_KEY=$(openssl rand -base64 32)
 
-bash deploy/termux/dev.sh
+bash backend/deploy/termux/dev.sh
 ```
 
 Skrip menjalankan tunnel lalu `cargo run -p miwar`. Ctrl-C menghentikan
