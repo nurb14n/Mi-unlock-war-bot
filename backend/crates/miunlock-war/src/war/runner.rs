@@ -7,9 +7,7 @@ use micommunity::MiCommunityClient;
 use micommunity::parsers::{self, state_code};
 use migate::PassTokenSession;
 use miunlock_war_core::credit::WarStatus;
-use miunlock_war_core::offset::{
-    OffsetOutcome, arrived_before_midnight, next_offset, target_send_ms,
-};
+use miunlock_war_core::offset::{OffsetOutcome, next_offset, target_send_ms};
 use miunlock_war_core::time::format_gmt8;
 use miunlock_war_core::war::{ApplyResult, classify_apply};
 use reqwest::header::{
@@ -262,7 +260,14 @@ async fn execute_inner(
 
     let parsed = parsers::apply(&value);
     let server_ts = value.get("ts").and_then(Value::as_i64);
-    let arrived_before = arrived_before_midnight(sent_at_ms, one_way_ms, midnight_ms);
+    // `ts` adalah waktu respons Xiaomi (detik); dipakai untuk menyelaraskan offset.
+    let response_after_midnight = server_ts
+        .map(|ts| ts.saturating_mul(1000) >= midnight_ms)
+        .unwrap_or(true);
+    let response_delay_ms = server_ts
+        .map(|ts| ts.saturating_mul(1000).saturating_sub(sent_at_ms))
+        .unwrap_or(0)
+        .max(0);
     let apply_result = classify_apply(parsed.code);
 
     match apply_result {
@@ -324,7 +329,8 @@ async fn execute_inner(
                 offset_ms = next_offset(
                     offset_ms,
                     OffsetOutcome::QuotaReached {
-                        arrived_before_midnight: arrived_before,
+                        response_after_midnight,
+                        response_delay_ms,
                     },
                     config.offset_policy(),
                 );

@@ -14,7 +14,7 @@ pub struct OffsetPolicy {
 impl Default for OffsetPolicy {
     fn default() -> Self {
         Self {
-            min_ms: -400,
+            min_ms: -5_000,
             max_ms: 100,
             step_ms: 25,
         }
@@ -33,8 +33,12 @@ impl OffsetPolicy {
 pub enum OffsetOutcome {
     /// Pengajuan berhasil; offset dipertahankan.
     Success,
-    /// Kuota habis; arah penyesuaian bergantung pada perkiraan waktu tiba.
-    QuotaReached { arrived_before_midnight: bool },
+    /// Kuota habis. `response_after_midnight` menandakan respons Xiaomi datang
+    /// setelah 00:00 GMT+8, dan `response_delay_ms` adalah jeda kirim ke respons.
+    QuotaReached {
+        response_after_midnight: bool,
+        response_delay_ms: i64,
+    },
     /// Kegagalan sementara (kode 4-6); offset tidak diubah.
     Transient,
     /// Akun kena batas; offset tidak diubah.
@@ -44,15 +48,22 @@ pub enum OffsetOutcome {
 }
 
 /// Hitung offset berikutnya dari hasil percobaan terakhir.
+///
+/// Jika respons datang setelah tengah malam, pengiriman digeser lebih awal
+/// sebesar jeda respons agar pemrosesan jatuh tepat 00:00:00. Jika respons
+/// datang sebelum tengah malam, pengajuan dianggap masuk kuota hari lama
+/// sehingga pengiriman digeser lebih telat satu langkah.
 #[must_use]
 pub fn next_offset(current_ms: i64, outcome: OffsetOutcome, policy: OffsetPolicy) -> i64 {
     match outcome {
         OffsetOutcome::QuotaReached {
-            arrived_before_midnight: true,
-        } => policy.clamp(current_ms + policy.step_ms),
+            response_after_midnight: true,
+            response_delay_ms,
+        } => policy.clamp(current_ms - response_delay_ms.max(policy.step_ms)),
         OffsetOutcome::QuotaReached {
-            arrived_before_midnight: false,
-        } => policy.clamp(current_ms - policy.step_ms),
+            response_after_midnight: false,
+            ..
+        } => policy.clamp(current_ms + policy.step_ms),
         OffsetOutcome::Success
         | OffsetOutcome::Transient
         | OffsetOutcome::AccountError
@@ -89,7 +100,7 @@ mod tests {
         let policy = OffsetPolicy::default();
         assert_eq!(
             (policy.min_ms, policy.max_ms, policy.step_ms),
-            (-400, 100, 25)
+            (-5_000, 100, 25)
         );
     }
 
@@ -107,12 +118,13 @@ mod tests {
     }
 
     #[test]
-    fn quota_before_midnight_sends_later() {
+    fn quota_response_before_midnight_sends_later() {
         let policy = OffsetPolicy::default();
         let next = next_offset(
             -100,
             OffsetOutcome::QuotaReached {
-                arrived_before_midnight: true,
+                response_after_midnight: false,
+                response_delay_ms: 3_000,
             },
             policy,
         );
@@ -120,12 +132,28 @@ mod tests {
     }
 
     #[test]
-    fn quota_after_midnight_sends_earlier() {
+    fn quota_response_after_midnight_shifts_by_response_delay() {
+        let policy = OffsetPolicy::default();
+        // Respons 3 detik setelah tengah malam -> kirim 3 detik lebih awal.
+        let next = next_offset(
+            -25,
+            OffsetOutcome::QuotaReached {
+                response_after_midnight: true,
+                response_delay_ms: 3_035,
+            },
+            policy,
+        );
+        assert_eq!(next, -3_060);
+    }
+
+    #[test]
+    fn tiny_response_delay_still_uses_one_step() {
         let policy = OffsetPolicy::default();
         let next = next_offset(
             -100,
             OffsetOutcome::QuotaReached {
-                arrived_before_midnight: false,
+                response_after_midnight: true,
+                response_delay_ms: 0,
             },
             policy,
         );
@@ -139,7 +167,8 @@ mod tests {
             next_offset(
                 100,
                 OffsetOutcome::QuotaReached {
-                    arrived_before_midnight: true
+                    response_after_midnight: false,
+                    response_delay_ms: 3_000
                 },
                 policy
             ),
@@ -147,13 +176,14 @@ mod tests {
         );
         assert_eq!(
             next_offset(
-                -400,
+                -4_900,
                 OffsetOutcome::QuotaReached {
-                    arrived_before_midnight: false
+                    response_after_midnight: true,
+                    response_delay_ms: 3_000
                 },
                 policy
             ),
-            -400
+            -5_000
         );
     }
 

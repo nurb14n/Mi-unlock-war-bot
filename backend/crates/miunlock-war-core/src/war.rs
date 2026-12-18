@@ -31,11 +31,16 @@ pub fn classify_apply(code: i64) -> ApplyResult {
 
 /// Ubah hasil pengajuan menjadi hasil offset.
 #[must_use]
-pub fn offset_outcome(result: ApplyResult, arrived_before_midnight: bool) -> OffsetOutcome {
+pub fn offset_outcome(
+    result: ApplyResult,
+    response_after_midnight: bool,
+    response_delay_ms: i64,
+) -> OffsetOutcome {
     match result {
         ApplyResult::Success => OffsetOutcome::Success,
         ApplyResult::QuotaReached => OffsetOutcome::QuotaReached {
-            arrived_before_midnight,
+            response_after_midnight,
+            response_delay_ms,
         },
         ApplyResult::RetrySoon => OffsetOutcome::Transient,
         ApplyResult::AccountError => OffsetOutcome::AccountError,
@@ -69,25 +74,26 @@ mod tests {
     #[test]
     fn maps_to_offset_outcomes() {
         assert_eq!(
-            offset_outcome(ApplyResult::Success, false),
+            offset_outcome(ApplyResult::Success, false, 0),
             OffsetOutcome::Success
         );
         assert_eq!(
-            offset_outcome(ApplyResult::QuotaReached, true),
+            offset_outcome(ApplyResult::QuotaReached, true, 3_000),
             OffsetOutcome::QuotaReached {
-                arrived_before_midnight: true
+                response_after_midnight: true,
+                response_delay_ms: 3_000
             }
         );
         assert_eq!(
-            offset_outcome(ApplyResult::RetrySoon, false),
+            offset_outcome(ApplyResult::RetrySoon, false, 0),
             OffsetOutcome::Transient
         );
         assert_eq!(
-            offset_outcome(ApplyResult::AccountError, false),
+            offset_outcome(ApplyResult::AccountError, false, 0),
             OffsetOutcome::AccountError
         );
         assert_eq!(
-            offset_outcome(ApplyResult::Unknown, false),
+            offset_outcome(ApplyResult::Unknown, false, 0),
             OffsetOutcome::Unknown
         );
     }
