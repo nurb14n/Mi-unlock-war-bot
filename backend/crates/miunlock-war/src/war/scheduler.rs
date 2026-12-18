@@ -6,16 +6,45 @@ use anyhow::{Result, bail};
 use miunlock_war_core::credit::WarStatus;
 use miunlock_war_core::time::{next_midnight_gmt8, war_date_gmt8};
 use teloxide::prelude::*;
-use teloxide::types::ParseMode;
+use teloxide::types::{ChatId, ParseMode, Recipient};
 
 use crate::state::AppState;
 use crate::store::accounts::Account;
 use crate::war::runner;
 
-/// Tujuan notifikasi hasil war (bot admin).
-type Notify = (Bot, ChatId);
+/// Tujuan notifikasi hasil war.
+struct Notify {
+    bot: Bot,
+    target: Recipient,
+    /// true = channel publik, pakai ringkasan tanpa detail teknis.
+    channel: bool,
+}
 
-/// Jadwalkan war dan kirim hasilnya ke chat Telegram.
+/// Parse tujuan notifikasi: `@username` channel atau id numerik.
+#[must_use]
+pub fn parse_notify_target(raw: &str) -> Option<Recipient> {
+    let value = raw.trim();
+    if value.is_empty() {
+        return None;
+    }
+    if let Some(username) = value.strip_prefix('@') {
+        if username.is_empty() {
+            return None;
+        }
+        return Some(Recipient::ChannelUsername(value.to_string()));
+    }
+    value
+        .parse::<i64>()
+        .ok()
+        .map(|id| Recipient::Id(ChatId(id)))
+}
+
+/// Channel notifikasi bila dikonfigurasi.
+fn channel_target(state: &AppState) -> Option<Recipient> {
+    parse_notify_target(&state.config.notify.telegram_channel)
+}
+
+/// Jadwalkan war dan kirim hasilnya ke channel notifikasi (atau chat admin).
 pub async fn schedule(
     bot: Bot,
     chat_id: ChatId,
@@ -25,8 +54,20 @@ pub async fn schedule(
 ) -> Result<(i64, i64)> {
     let (midnight_ms, war_date) = next_target();
     prepare_run(&state, &account, &war_date).await?;
+    let notify = match channel_target(&state) {
+        Some(target) => Notify {
+            bot,
+            target,
+            channel: true,
+        },
+        None => Notify {
+            bot,
+            target: Recipient::Id(chat_id),
+            channel: false,
+        },
+    };
     let run_id = schedule_at(
-        Some((bot, chat_id)),
+        Some(notify),
         state,
         account,
         user_id,
@@ -37,16 +78,25 @@ pub async fn schedule(
     Ok((run_id, midnight_ms))
 }
 
-/// Seperti [`schedule`] tetapi tanpa notifikasi Telegram; hasil disimpan di
+/// Seperti [`schedule`] tetapi tanpa fallback chat; notifikasi hanya dikirim
+/// bila channel dikonfigurasi dan `bot` tersedia. Hasil selalu disimpan di
 /// `war_runs` untuk dibaca APK klien.
 pub async fn schedule_silent(
+    bot: Option<Bot>,
     state: Arc<AppState>,
     account: Account,
     user_id: i64,
 ) -> Result<(i64, i64)> {
     let (midnight_ms, war_date) = next_target();
     prepare_run(&state, &account, &war_date).await?;
-    let run_id = schedule_at(None, state, account, user_id, midnight_ms, &war_date).await?;
+    let notify = bot.and_then(|bot| {
+        channel_target(&state).map(|target| Notify {
+            bot,
+            target,
+            channel: true,
+        })
+    });
+    let run_id = schedule_at(notify, state, account, user_id, midnight_ms, &war_date).await?;
     Ok((run_id, midnight_ms))
 }
 
@@ -122,23 +172,32 @@ async fn schedule_at(
             }
         }
 
-        if let Some((bot, chat_id)) = notify {
-            let view = match result {
-                Ok(outcome) => crate::bot::views::war_result(
-                    &outcome.label,
-                    outcome.status == WarStatus::Success,
-                    &outcome.message,
-                    &outcome.details(),
-                ),
-                Err(error) => crate::bot::views::war_result(
-                    &task_account.label,
-                    false,
-                    &format!("Gagal: {error:#}"),
-                    &[],
-                ),
+        if let Some(notify) = notify {
+            let view = if notify.channel {
+                let (status, reason) = match &result {
+                    Ok(outcome) => channel_summary(outcome.status, &outcome.message),
+                    Err(_) => ("failed", "Permohonan gagal. Detail tersedia di aplikasi."),
+                };
+                crate::bot::views::war_channel_result(&task_date, status, reason)
+            } else {
+                match result {
+                    Ok(outcome) => crate::bot::views::war_result(
+                        &outcome.label,
+                        outcome.status == WarStatus::Success,
+                        &outcome.message,
+                        &outcome.details(),
+                    ),
+                    Err(error) => crate::bot::views::war_result(
+                        &task_account.label,
+                        false,
+                        &format!("Gagal: {error:#}"),
+                        &[],
+                    ),
+                }
             };
-            let _ = bot
-                .send_message(chat_id, view.text)
+            let _ = notify
+                .bot
+                .send_message(notify.target, view.text)
                 .parse_mode(ParseMode::Html)
                 .reply_markup(view.markup)
                 .await;
@@ -146,4 +205,61 @@ async fn schedule_at(
     });
 
     Ok(run_id)
+}
+
+/// Ringkasan status war untuk channel publik (tanpa detail teknis).
+fn channel_summary(status: WarStatus, message: &str) -> (&'static str, &'static str) {
+    match status {
+        WarStatus::Success => ("success", "Permohonan unlock berhasil dikirim."),
+        WarStatus::Unknown => ("unknown", "Hasil belum pasti; menunggu konfirmasi server."),
+        _ if message.to_lowercase().contains("quota") => {
+            ("failed", "Kuota harian Xiaomi habis; coba lagi besok.")
+        }
+        _ => ("failed", "Permohonan gagal. Detail tersedia di aplikasi."),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_notify_targets() {
+        assert_eq!(
+            parse_notify_target("@miunlock_community"),
+            Some(Recipient::ChannelUsername(
+                "@miunlock_community".to_string()
+            ))
+        );
+        assert_eq!(
+            parse_notify_target("-1006007141392"),
+            Some(Recipient::Id(ChatId(-1006007141392)))
+        );
+        assert_eq!(parse_notify_target("  "), None);
+        assert_eq!(parse_notify_target("bukan-id"), None);
+        assert_eq!(parse_notify_target("@"), None);
+    }
+
+    #[test]
+    fn channel_summary_hides_technical_details() {
+        assert_eq!(
+            channel_summary(WarStatus::Success, "ok"),
+            ("success", "Permohonan unlock berhasil dikirim.")
+        );
+        assert_eq!(
+            channel_summary(
+                WarStatus::Failed,
+                "Application quota limit reached,please try again after 12/19"
+            ),
+            ("failed", "Kuota harian Xiaomi habis; coba lagi besok.")
+        );
+        assert_eq!(
+            channel_summary(WarStatus::Failed, "kode tak dikenal"),
+            ("failed", "Permohonan gagal. Detail tersedia di aplikasi.")
+        );
+        assert_eq!(
+            channel_summary(WarStatus::Unknown, ""),
+            ("unknown", "Hasil belum pasti; menunggu konfirmasi server.")
+        );
+    }
 }

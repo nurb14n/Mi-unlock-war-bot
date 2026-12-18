@@ -161,6 +161,24 @@ pub fn war_result(label: &str, success: bool, message: &str, details: &[String])
     View::new(text, vec![back_to_main()])
 }
 
+/// Ringkasan hasil war untuk channel publik: tanpa identitas akun, detail
+/// teknis, maupun tombol menu.
+pub fn war_channel_result(war_date: &str, status: &str, reason: &str) -> View {
+    let icon = match status {
+        "success" => "✅",
+        "failed" => "❌",
+        _ => "⏳",
+    };
+    View::new(
+        format!(
+            "{icon} <b>War Mi Unlock · {}</b>\n{}",
+            escape_html(war_date),
+            escape_html(reason)
+        ),
+        Vec::new(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -177,6 +195,20 @@ mod tests {
         assert_eq!(format_rupiah(1_000), "Rp1.000");
         assert_eq!(format_rupiah(1_234_567), "Rp1.234.567");
         assert_eq!(format_rupiah(-5_000), "Rp-5.000");
+    }
+
+    #[test]
+    fn channel_result_has_no_technical_details_or_markup() {
+        let view = war_channel_result(
+            "2026-12-19",
+            "failed",
+            "Kuota harian Xiaomi habis; coba lagi besok.",
+        );
+        assert!(view.markup.inline_keyboard.is_empty());
+        assert!(view.text.contains("Kuota harian Xiaomi habis"));
+        assert!(!view.text.contains("offset"));
+        assert!(!view.text.contains("@"));
+        assert!(!view.text.contains("ID "));
     }
 
     #[test]

@@ -18,6 +18,7 @@ pub struct Config {
     pub timing: TimingConfig,
     pub credits: CreditsConfig,
     pub payments: PaymentsConfig,
+    pub notify: NotifyConfig,
     pub security: SecurityConfig,
     pub storage: StorageConfig,
 }
@@ -155,6 +156,14 @@ pub enum PaymentProvider {
     #[default]
     Midtrans,
     Manual,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct NotifyConfig {
+    /// Tujuan notifikasi hasil war: `@username` channel atau id numerik.
+    /// Kosong berarti notifikasi dimatikan.
+    pub telegram_channel: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]

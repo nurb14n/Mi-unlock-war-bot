@@ -32,6 +32,9 @@ provider       = "midtrans"
 expiry_minutes = 15
 webhook_bind   = "0.0.0.0:8081"
 
+[notify]
+telegram_channel = ""   # diisi di VPS: id channel Miunlock Community
+
 [security]
 allowed_user_ids = []
 admin_user_ids   = []

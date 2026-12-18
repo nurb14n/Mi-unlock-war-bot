@@ -32,6 +32,9 @@ provider       = "midtrans"
 expiry_minutes = 15
 webhook_bind   = "127.0.0.1:8081"   # publikasikan lewat reverse proxy
 
+[notify]
+telegram_channel = ""   # "@username" atau "-100..."; kosong = nonaktif
+
 [security]
 allowed_user_ids = []   # legacy; bot hanya melayani admin_user_ids
 admin_user_ids   = []   # admin pemakai bot Telegram

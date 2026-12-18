@@ -481,7 +481,14 @@ async fn start_war(
         }
     }
 
-    match crate::war::scheduler::schedule_silent(Arc::clone(&state.app), account, user_id).await {
+    match crate::war::scheduler::schedule_silent(
+        Some(state.bot.clone()),
+        Arc::clone(&state.app),
+        account,
+        user_id,
+    )
+    .await
+    {
         Ok((_, midnight_ms)) => Json(WarResponse {
             ok: true,
             message: format!("War dijadwalkan pada {}.", format_gmt8(midnight_ms)),
