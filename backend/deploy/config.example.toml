@@ -1,5 +1,5 @@
-# Contoh konfigurasi miwar. Salin ke miwar.toml (mode 0600) atau set MIWAR_CONFIG.
-# Nilai di sini identik dengan default di crates/miwar/src/config.rs.
+# Contoh konfigurasi miunlock-war. Salin ke miunlock-war.toml (mode 0600) atau set MIUNLOCK_WAR_CONFIG.
+# Nilai di sini identik dengan default di crates/miunlock-war/src/config.rs.
 
 [limits]
 max_accounts_per_user     = 3

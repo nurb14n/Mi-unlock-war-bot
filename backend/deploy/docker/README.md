@@ -7,9 +7,9 @@ jadi tidak bentrok dengan layanan Mockara.
 
 ```bash
 cd backend/deploy/docker
-cp miwar.env.example miwar.env
-chmod 600 miwar.env
-# isi TELOXIDE_TOKEN, MIWAR_SESSION_KEY, MIDTRANS_SERVER_KEY
+cp miunlock-war.env.example miunlock-war.env
+chmod 600 miunlock-war.env
+# isi TELOXIDE_TOKEN, MIUNLOCK_WAR_SESSION_KEY, MIDTRANS_SERVER_KEY
 # edit config.toml: allowed_user_ids, admin_user_ids
 ```
 
@@ -38,8 +38,8 @@ Health check tersedia di `GET /healthz`.
 
 ## Operasional
 
-- Data (SQLite + sesi) ada di volume `miwar-data`; backup dengan
-  `docker run --rm -v miwar-data:/data -v "$PWD":/backup debian tar czf /backup/miwar-data.tgz /data`.
+- Data (SQLite + sesi) ada di volume `miunlock-war-data`; backup dengan
+  `docker run --rm -v miunlock-war-data:/data -v "$PWD":/backup debian tar czf /backup/miunlock-war-data.tgz /data`.
 - Update: `git pull && docker compose -f backend/deploy/docker/compose.yml up -d --build`.
 - Satu container per database; jangan menjalankan dua instance dengan volume sama.
 - APK login tetap di HP; sesi dan service token dikirim lewat API `/v1/session` (bearer token akun klien).

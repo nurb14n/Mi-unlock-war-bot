@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Jalankan miwar + tunnel cloudflared untuk development di Termux.
+# Jalankan miunlock-war + tunnel cloudflared untuk development di Termux.
 #
 # Pemakaian:
 #   cp deploy/termux/env.example deploy/termux/dev.env
-#   # isi TELOXIDE_TOKEN dan MIWAR_SESSION_KEY
+#   # isi TELOXIDE_TOKEN dan MIUNLOCK_WAR_SESSION_KEY
 #   bash deploy/termux/dev.sh
 #
 # Ctrl-C menghentikan bot dan tunnel.
@@ -20,14 +20,14 @@ if [[ -f "$ENV_FILE" ]]; then
 fi
 
 : "${TELOXIDE_TOKEN:?TELOXIDE_TOKEN belum diisi (lihat deploy/termux/env.example)}"
-: "${MIWAR_SESSION_KEY:?MIWAR_SESSION_KEY belum diisi (lihat deploy/termux/env.example)}"
+: "${MIUNLOCK_WAR_SESSION_KEY:?MIUNLOCK_WAR_SESSION_KEY belum diisi (lihat deploy/termux/env.example)}"
 
-export MIWAR_CONFIG="${MIWAR_CONFIG:-deploy/config.example.toml}"
+export MIUNLOCK_WAR_CONFIG="${MIUNLOCK_WAR_CONFIG:-deploy/config.example.toml}"
 export RUST_LOG="${RUST_LOG:-info}"
 
 PUBLIC_HOST="${PUBLIC_HOST:-mi.mockara.my.id}"
 CLOUDFLARED_CONFIG="${CLOUDFLARED_CONFIG:-deploy/termux/cloudflared.yml}"
-TUNNEL_LOG="${TUNNEL_LOG:-${PREFIX:-/tmp}/tmp/miwar-cloudflared.log}"
+TUNNEL_LOG="${TUNNEL_LOG:-${PREFIX:-/tmp}/tmp/miunlock-war-cloudflared.log}"
 mkdir -p "$(dirname "$TUNNEL_LOG")"
 
 command -v cloudflared >/dev/null || {
@@ -57,4 +57,4 @@ echo "Webhook publik : https://$PUBLIC_HOST/v1/paymentNotification"
 echo "Set Payment Notification URL Midtrans ke URL di atas."
 echo
 
-cargo run -p miwar
+cargo run -p miunlock-war

@@ -37,4 +37,4 @@ allowed_user_ids = []
 admin_user_ids   = []
 
 [storage]
-data_dir = "/var/lib/miwar"
+data_dir = "/var/lib/miunlock-war"

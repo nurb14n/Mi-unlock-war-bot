@@ -1,5 +1,5 @@
 [Unit]
-Description=Backup harian miwar (02:45 WIB)
+Description=Backup harian miunlock-war (02:45 WIB)
 
 [Timer]
 OnCalendar=*-*-* 02:45:00

@@ -7,7 +7,7 @@
 use anyhow::{Result, anyhow};
 use micommunity::MiCommunityClient;
 use micommunity::parsers::state_code;
-use miwar_core::credit::WarStatus;
+use miunlock_war_core::credit::WarStatus;
 
 use crate::state::AppState;
 use crate::store::war_runs::OpenWarRun;
@@ -109,7 +109,7 @@ async fn check_granted(state: &AppState, run: &OpenWarRun) -> Result<bool> {
 
 #[cfg(test)]
 mod tests {
-    use miwar_core::credit::WarStatus;
+    use miunlock_war_core::credit::WarStatus;
 
     use super::*;
     use crate::state::test_support::TempDir;

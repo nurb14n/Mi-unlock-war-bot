@@ -1,4 +1,4 @@
-//! Bot Telegram, penyimpanan, dan komposisi layanan `miwar`.
+//! Bot Telegram, penyimpanan, dan komposisi layanan `miunlock-war`.
 
 pub mod bot;
 pub mod client_auth;

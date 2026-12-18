@@ -21,7 +21,7 @@ use crate::payments::midtrans::{
 };
 use crate::state::AppState;
 use crate::store::payments::PaymentApply;
-use miwar_core::time::format_gmt8;
+use miunlock_war_core::time::format_gmt8;
 
 #[derive(Clone)]
 struct WebhookState {
@@ -808,8 +808,8 @@ mod tests {
             .unwrap();
         db.transition_war_run(
             run,
-            miwar_core::credit::WarStatus::Scheduled,
-            miwar_core::credit::WarStatus::Reserved,
+            miunlock_war_core::credit::WarStatus::Scheduled,
+            miunlock_war_core::credit::WarStatus::Reserved,
         )
         .await
         .unwrap();

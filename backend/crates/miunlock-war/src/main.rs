@@ -3,13 +3,13 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use migate::SessionStore;
-use miwar::bot;
-use miwar::config::Config;
-use miwar::pairing::PairingStore;
-use miwar::payments::midtrans::MidtransClient;
-use miwar::secrets::session_key_from_env;
-use miwar::state::AppState;
-use miwar::store::Db;
+use miunlock_war::bot;
+use miunlock_war::config::Config;
+use miunlock_war::pairing::PairingStore;
+use miunlock_war::payments::midtrans::MidtransClient;
+use miunlock_war::secrets::session_key_from_env;
+use miunlock_war::state::AppState;
+use miunlock_war::store::Db;
 use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
@@ -20,13 +20,14 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
 
-    let path = std::env::var("MIWAR_CONFIG").unwrap_or_else(|_| "miwar.toml".to_string());
+    let path =
+        std::env::var("MIUNLOCK_WAR_CONFIG").unwrap_or_else(|_| "miunlock-war.toml".to_string());
     let config = Config::load(&path).context("gagal memuat config")?;
 
     let data_dir = PathBuf::from(&config.storage.data_dir);
     std::fs::create_dir_all(&data_dir).context("gagal membuat data dir")?;
 
-    let db_path = data_dir.join("miwar.db");
+    let db_path = data_dir.join("miunlock-war.db");
     let db = Db::connect(db_path.to_str().context("path database bukan UTF-8")?)
         .await
         .context("gagal membuka database")?;
@@ -44,7 +45,7 @@ async fn main() -> anyhow::Result<()> {
     });
 
     // Selesaikan war yang tertinggal sebelum bot menerima jadwal baru.
-    match miwar::war::reconcile::reconcile(&state).await {
+    match miunlock_war::war::reconcile::reconcile(&state).await {
         Ok(report) => tracing::info!("rekonsiliasi war: {report:?}"),
         Err(error) => tracing::error!("rekonsiliasi war gagal: {error:#}"),
     }
@@ -56,7 +57,8 @@ async fn main() -> anyhow::Result<()> {
     let webhook_bot = bot.clone();
     let bind = state.config.payments.webhook_bind.clone();
     tokio::spawn(async move {
-        if let Err(error) = miwar::payments::webhook::serve(&bind, webhook_state, webhook_bot).await
+        if let Err(error) =
+            miunlock_war::payments::webhook::serve(&bind, webhook_state, webhook_bot).await
         {
             tracing::error!("webhook Midtrans berhenti: {error:#}");
         }

@@ -1404,7 +1404,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "miwar"
+name = "miunlock-war"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -1413,7 +1413,7 @@ dependencies = [
  "base64 0.22.1",
  "micommunity",
  "migate",
- "miwar-core",
+ "miunlock-war-core",
  "rand 0.8.8",
  "reqwest",
  "serde",
@@ -1430,7 +1430,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "miwar-core"
+name = "miunlock-war-core"
 version = "0.1.0"
 
 [[package]]

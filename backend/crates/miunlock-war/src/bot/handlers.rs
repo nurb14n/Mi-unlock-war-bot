@@ -1,8 +1,8 @@
-//! Handler perintah. Logika berat ada di `miwar-core` dan `store`.
+//! Handler perintah. Logika berat ada di `miunlock-war-core` dan `store`.
 
 use std::sync::Arc;
 
-use miwar_core::time::format_gmt8;
+use miunlock_war_core::time::format_gmt8;
 use teloxide::prelude::*;
 use teloxide::types::{CallbackQuery, ParseMode};
 

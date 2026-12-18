@@ -14,4 +14,4 @@ test:
     cargo test --manifest-path backend/Cargo.toml --workspace
 
 run:
-    cargo run --manifest-path backend/Cargo.toml -p miwar --
+    cargo run --manifest-path backend/Cargo.toml -p miunlock-war --

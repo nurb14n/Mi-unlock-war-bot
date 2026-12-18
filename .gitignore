@@ -4,5 +4,5 @@
 /data
 /backend/data
 *.env
-miwar.toml
+miunlock-war.toml
 backend/deploy/termux/cloudflared.yml

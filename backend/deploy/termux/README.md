@@ -1,7 +1,7 @@
 # Deploy development di Termux
 
 > Catatan: di production `mi.mockara.my.id` sekarang dilayani tunnel
-> `mockara-backend` di VPS (satu tunnel untuk Mockara dan miwar). Setup di
+> `mockara-backend` di VPS (satu tunnel untuk Mockara dan miunlock-war). Setup di
 > dokumen ini hanya untuk development dan memerlukan DNS diarahkan kembali ke
 > tunnel `mockara-vps`.
 
@@ -35,12 +35,12 @@ milik tunnel `mockara-backend` yang dipakai layanan Mockara.
 ```bash
 cp backend/deploy/termux/env.example backend/deploy/termux/dev.env
 # isi TELOXIDE_TOKEN, MIDTRANS_SERVER_KEY, dan:
-#   MIWAR_SESSION_KEY=$(openssl rand -base64 32)
+#   MIUNLOCK_WAR_SESSION_KEY=$(openssl rand -base64 32)
 
 bash backend/deploy/termux/dev.sh
 ```
 
-Skrip menjalankan tunnel lalu `cargo run -p miwar`. Ctrl-C menghentikan
+Skrip menjalankan tunnel lalu `cargo run -p miunlock-war`. Ctrl-C menghentikan
 keduanya.
 
 Set **Payment Notification URL** di dashboard Midtrans ke:

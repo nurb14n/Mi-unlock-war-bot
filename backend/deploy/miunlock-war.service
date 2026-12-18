@@ -1,0 +1,23 @@
+[Unit]
+Description=miunlock-war - bot war Mi Unlock
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=miunlock-war
+Group=miunlock-war
+WorkingDirectory=/opt/miunlock-war
+EnvironmentFile=/etc/miunlock-war/miunlock-war.env
+ExecStart=/usr/local/bin/miunlock-war
+Restart=on-failure
+RestartSec=5
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/miunlock-war
+
+[Install]
+WantedBy=multi-user.target

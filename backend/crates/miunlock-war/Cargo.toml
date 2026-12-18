@@ -1,5 +1,5 @@
 [package]
-name = "miwar"
+name = "miunlock-war"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -14,7 +14,7 @@ axum.workspace = true
 base64.workspace = true
 micommunity = { path = "../micommunity" }
 migate = { path = "../migate" }
-miwar-core = { path = "../miwar-core" }
+miunlock-war-core = { path = "../miunlock-war-core" }
 rand.workspace = true
 reqwest.workspace = true
 serde.workspace = true

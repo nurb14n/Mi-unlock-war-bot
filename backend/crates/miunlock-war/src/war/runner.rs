@@ -6,10 +6,12 @@ use anyhow::{Result, anyhow};
 use micommunity::MiCommunityClient;
 use micommunity::parsers::{self, state_code};
 use migate::PassTokenSession;
-use miwar_core::credit::WarStatus;
-use miwar_core::offset::{OffsetOutcome, arrived_before_midnight, next_offset, target_send_ms};
-use miwar_core::time::format_gmt8;
-use miwar_core::war::{ApplyResult, classify_apply};
+use miunlock_war_core::credit::WarStatus;
+use miunlock_war_core::offset::{
+    OffsetOutcome, arrived_before_midnight, next_offset, target_send_ms,
+};
+use miunlock_war_core::time::format_gmt8;
+use miunlock_war_core::war::{ApplyResult, classify_apply};
 use reqwest::header::{
     ACCEPT, ACCEPT_ENCODING, CONTENT_TYPE, COOKIE, HeaderMap, HeaderValue, USER_AGENT,
 };
@@ -480,7 +482,7 @@ mod tests {
 
     #[tokio::test]
     async fn missing_session_fails_run_and_refunds_credit() {
-        use miwar_core::credit::WarStatus;
+        use miunlock_war_core::credit::WarStatus;
 
         use crate::state::test_support::TempDir;
 

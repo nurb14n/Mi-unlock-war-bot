@@ -1,6 +1,6 @@
 //! Riwayat percobaan war per akun per tanggal GMT+8.
 
-use miwar_core::credit::{WarStatus, can_transition};
+use miunlock_war_core::credit::{WarStatus, can_transition};
 
 use super::{Db, StoreError, now_ms};
 
@@ -248,7 +248,7 @@ fn invalid_transition(from: WarStatus, to: WarStatus) -> StoreError {
 
 #[cfg(test)]
 mod tests {
-    use miwar_core::credit::WarStatus;
+    use miunlock_war_core::credit::WarStatus;
 
     use super::super::{test_db, test_user};
 

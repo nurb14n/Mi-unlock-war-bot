@@ -4,9 +4,10 @@ use anyhow::{Context, Result, anyhow};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 
-/// Baca `MIWAR_SESSION_KEY` (base64 dari 32 byte).
+/// Baca `MIUNLOCK_WAR_SESSION_KEY` (base64 dari 32 byte).
 pub fn session_key_from_env() -> Result<[u8; 32]> {
-    let raw = std::env::var("MIWAR_SESSION_KEY").context("MIWAR_SESSION_KEY belum diisi")?;
+    let raw = std::env::var("MIUNLOCK_WAR_SESSION_KEY")
+        .context("MIUNLOCK_WAR_SESSION_KEY belum diisi")?;
     parse_session_key(&raw)
 }
 
@@ -14,10 +15,10 @@ pub fn session_key_from_env() -> Result<[u8; 32]> {
 pub fn parse_session_key(raw: &str) -> Result<[u8; 32]> {
     let decoded = STANDARD
         .decode(raw.trim())
-        .context("MIWAR_SESSION_KEY bukan base64 valid")?;
+        .context("MIUNLOCK_WAR_SESSION_KEY bukan base64 valid")?;
     decoded
         .try_into()
-        .map_err(|_| anyhow!("MIWAR_SESSION_KEY harus 32 byte (base64)"))
+        .map_err(|_| anyhow!("MIUNLOCK_WAR_SESSION_KEY harus 32 byte (base64)"))
 }
 
 #[cfg(test)]

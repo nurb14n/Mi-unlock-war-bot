@@ -1,17 +1,17 @@
 services:
-  miwar:
+  miunlock-war:
     build:
       context: ../..
       dockerfile: deploy/docker/Dockerfile
-    image: miwar:latest
-    container_name: miwar
+    image: miunlock-war:latest
+    container_name: miunlock-war
     restart: unless-stopped
     init: true
     env_file:
-      - ./miwar.env
+      - ./miunlock-war.env
     volumes:
-      - miwar-data:/var/lib/miwar
-      - ./config.toml:/etc/miwar/miwar.toml:ro
+      - miunlock-war-data:/var/lib/miunlock-war
+      - ./config.toml:/etc/miunlock-war/miunlock-war.toml:ro
     ports:
       # Hanya loopback; reverse proxy/tunnel di host yang meneruskan HTTPS.
       - "127.0.0.1:8081:8081"
@@ -34,4 +34,4 @@ services:
         max-file: "3"
 
 volumes:
-  miwar-data:
+  miunlock-war-data:

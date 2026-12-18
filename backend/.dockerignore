@@ -3,6 +3,6 @@ data
 .git
 .gitignore
 *.env
-miwar.toml
+miunlock-war.toml
 deploy/termux
 docs
