@@ -7,7 +7,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT"
-repository = "https://github.com/nurb14n/Mi-unlock-war-bot"
+repository = "https://github.com/nurb14n/miunlock-war"
 
 [workspace.dependencies]
 aes-gcm = "0.10"
