@@ -161,22 +161,53 @@ pub fn war_result(label: &str, success: bool, message: &str, details: &[String])
     View::new(text, vec![back_to_main()])
 }
 
-/// Ringkasan hasil war untuk channel publik: tanpa identitas akun, detail
-/// teknis, maupun tombol menu.
-pub fn war_channel_result(war_date: &str, status: &str, reason: &str) -> View {
+/// Ringkasan hasil war untuk channel publik: identitas akun disamarkan dan
+/// tanpa detail teknis maupun tombol menu.
+pub fn war_channel_result(
+    war_date: &str,
+    status: &str,
+    reason: &str,
+    account: Option<&str>,
+) -> View {
     let icon = match status {
         "success" => "✅",
         "failed" => "❌",
         _ => "⏳",
     };
-    View::new(
-        format!(
-            "{icon} <b>War Mi Unlock · {}</b>\n{}",
-            escape_html(war_date),
-            escape_html(reason)
-        ),
-        Vec::new(),
-    )
+    let mut text = format!("{icon} <b>War Mi Unlock · {}</b>", escape_html(war_date));
+    if let Some(account) = account {
+        text.push_str(&format!("\n👤 {}", escape_html(&mask_identity(account))));
+    }
+    text.push('\n');
+    text.push_str(&escape_html(reason));
+    View::new(text, Vec::new())
+}
+
+/// Samarkan identitas akun: email -> `wid*****@gmail.com`, nomor/ID ->
+/// `12******90`. Beberapa bagian dipisah `/` disamarkan satu per satu.
+#[must_use]
+pub fn mask_identity(raw: &str) -> String {
+    raw.split('/')
+        .map(|part| mask_part(part.trim()))
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn mask_part(part: &str) -> String {
+    if part.is_empty() {
+        return String::new();
+    }
+    if let Some((local, domain)) = part.split_once('@') {
+        let keep: String = local.chars().take(3).collect();
+        return format!("{keep}*****@{domain}");
+    }
+    let chars: Vec<char> = part.chars().collect();
+    if chars.len() <= 4 {
+        return "*".repeat(chars.len());
+    }
+    let first: String = chars.iter().take(2).collect();
+    let last: String = chars.iter().skip(chars.len() - 2).collect();
+    format!("{first}{}{last}", "*".repeat(chars.len() - 4))
 }
 
 #[cfg(test)]
@@ -203,12 +234,27 @@ mod tests {
             "2026-12-19",
             "failed",
             "Kuota harian Xiaomi habis; coba lagi besok.",
+            Some("widyanurbiantoro@gmail.com"),
         );
         assert!(view.markup.inline_keyboard.is_empty());
         assert!(view.text.contains("Kuota harian Xiaomi habis"));
         assert!(!view.text.contains("offset"));
-        assert!(!view.text.contains("@"));
-        assert!(!view.text.contains("ID "));
+        assert!(!view.text.contains("widyanurbiantoro"));
+    }
+
+    #[test]
+    fn masks_account_identity() {
+        assert_eq!(
+            mask_identity("widyanurbiantoro@gmail.com"),
+            "wid*****@gmail.com"
+        );
+        assert_eq!(mask_identity("1234567890"), "12******90");
+        assert_eq!(
+            mask_identity("widyanurbiantoro@gmail.com/1234567890"),
+            "wid*****@gmail.com/12******90"
+        );
+        assert_eq!(mask_identity("ab"), "**");
+        assert_eq!(mask_identity(""), "");
     }
 
     #[test]

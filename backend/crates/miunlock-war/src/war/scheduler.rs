@@ -178,7 +178,12 @@ async fn schedule_at(
                     Ok(outcome) => channel_summary(outcome.status, &outcome.message),
                     Err(_) => ("failed", "Permohonan gagal. Detail tersedia di aplikasi."),
                 };
-                crate::bot::views::war_channel_result(&task_date, status, reason)
+                crate::bot::views::war_channel_result(
+                    &task_date,
+                    status,
+                    reason,
+                    Some(&task_account.label),
+                )
             } else {
                 match result {
                     Ok(outcome) => crate::bot::views::war_result(
